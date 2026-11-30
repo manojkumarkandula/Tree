@@ -70,7 +70,7 @@ export function TimelinePage() {
                     <div className="flex flex-wrap gap-1.5 mt-1.5">
                       {i.people.map((pid) => (
                         <Link key={pid} to={`/?focus=${pid}`} className="chip bg-surface-2 hover:bg-accent-soft">
-                          {shortName(graph.get(pid))}{perspective && pid !== perspective && <span className="text-accent">· {engine.describe(perspective, pid).label}</span>}
+                          {shortName(graph.get(pid))}{perspective && pid !== perspective && <span className="text-accent">· {engine.describe(perspective, pid).display}</span>}
                         </Link>
                       ))}
                     </div>

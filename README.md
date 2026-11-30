@@ -9,8 +9,8 @@ works offline.
 - **Backend:** Node.js (≥ 20) + Express 5, PostgreSQL (`pg`), zod validation, bcrypt, helmet, rate limiting
 - **Local dev without Postgres:** embedded [PGlite](https://pglite.dev) (the real Postgres engine compiled to WASM)
 
-> The bundled people are **demonstration data** (a fictional five-generation family, flagged `is_demo`).
-> Remove them in **Settings → Remove demo family** and add your own family.
+> A new installation starts with an **empty tree**. After creating the administrator, use
+> **Add the first person** on the home screen and build the family from there.
 
 ---
 
@@ -21,6 +21,7 @@ works offline.
 | Family tree | Couples side by side, children below, generation colour bands, zoom/pan/pinch, expand/collapse branches, search-to-focus. Views: **Family tree**, **Descendants**, **Ancestors**, **Compact** (phone-friendly card navigator), **Overview** (whole family at a glance). |
 | Profiles | All personal fields, photo, privacy level, marriages (multiple, with status/dates/places), parents (biological/adoptive/step/foster/guardian), step-parents, siblings & half-siblings, children, grandparents, grandchildren, uncles/aunts, nephews/nieces, cousins — every name clickable. |
 | Multi-perspective engine | `client/src/lib/kinship.ts` computes relationships from the graph: lowest common ancestors → parent/child, siblings (full/half), uncles/aunts (paternal/maternal, great-), nephews/nieces (grand-), cousins of any degree and removal, adoptive relations, spouses/ex-spouses/late spouses, in-laws, step-relations, step-siblings; anything else is described as an honest path (“father’s wife’s brother”) — nothing is invented. |
+| Telugu relationship names | Relationships are shown with the Telugu word in English letters plus the exact relation, e.g. **Babai (your father's younger brother)**, **Atthayya**, **Bava**, **Menakodalu** — elder/younger from birth dates, step-relations named directly. Words live in one table in `client/src/lib/telugu.ts`; switch to English-only in **Settings**. |
 | Smart Relationship Finder | Any two people → exact relationship, reverse relationship, plain-words chain, common ancestors, visual path, alternative paths, and the connection highlighted in the tree. |
 | Public / editing | Anyone can browse. Editing requires sign-in **and** an editor/admin role. Admins manage users & roles, settings, deleted records, backups. |
 | Data integrity | One identity per person; one structured row per parent–child link (bidirectional by construction); marriages stored separately; unknown parents/dates allowed; cycle prevention; duplicate detection + safe merge; soft delete + restore; optimistic version checks; full audit log. |
@@ -64,6 +65,7 @@ npm test
   unauthorised edits, CSRF, viewer-cannot-edit, bidirectional links, cycle prevention, multiple spouses,
   incomplete data, stale-edit conflicts, safe delete/restore, duplicate merge, privacy masking, audit log,
   persistence across restart.
+- `client/src/lib/telugu.test.ts` — 31 Telugu-term tests (uncles/aunts by age and side, cross/parallel cousins, in-laws, step-relations, unknown birth order, English-only mode).
 - `client/src/lib/kinship.test.ts` — 40 relationship-engine tests: perspective switching (the same person
   described differently for James, Thomas, Lily…), paternal/maternal, great-/grand- terms, cousins removed,
   half/step/adoptive, ex and late spouses, in-laws, path-only connections, unknown data, generations.
@@ -80,7 +82,8 @@ down → reload offline → reconnect → auto-sync; competing edit → conflict
      and `DATABASE_URL` wired to the database.
 3. After the first deploy, copy the generated `SETUP_TOKEN` from the service’s **Environment** tab,
    open `https://<your-app>.onrender.com/setup` and create the administrator.
-4. Optional: set `SEED_DEMO_DATA=false` before the first deploy to start empty.
+4. Sign in and tap **Add the first person**. Invite relatives from **Menu → Users & permissions**
+   (give them the `editor` role if they should be able to edit).
 
 **Persistence:** all data — people, relationships, users, sessions, audit history *and photos* — lives in
 PostgreSQL, so redeploys never lose anything (Render’s web-service disk is ephemeral and is not used).
@@ -94,7 +97,7 @@ Migrations (`server/migrations/*.sql`) run automatically at start-up and are tra
 ### Environment variables
 
 See [`.env.example`](.env.example). Key ones: `DATABASE_URL`, `SETUP_TOKEN` or `ADMIN_EMAIL`/`ADMIN_PASSWORD`,
-`SEED_DEMO_DATA`, `DATABASE_SSL` (only for external connections), `MAX_PHOTO_BYTES`.
+`DATABASE_SSL` (only for external connections), `MAX_PHOTO_BYTES`.
 
 ## Project structure
 
@@ -106,7 +109,7 @@ server/
   src/routes/family.js      tree, people, relationships, events, photos, duplicates, merge, history
   src/routes/account.js     auth, users & roles, settings, demo data, export
   src/services.js           privacy projection, audit log, cycle/duplicate checks
-  src/demo-data.js          fictional demo family
+  src/demo-data.js          fictional test family (used only by the automated tests)
 client/src/
   lib/graph.ts              family graph (bidirectional adjacency, generations)
   lib/kinship.ts            relationship engine

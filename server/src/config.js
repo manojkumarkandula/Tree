@@ -17,7 +17,7 @@ export const config = {
   adminPassword: env.ADMIN_PASSWORD || '',
   // If set, the web-based first-run setup requires this token (strongly recommended in production).
   setupToken: env.SETUP_TOKEN || '',
-  seedDemo: env.SEED_DEMO_DATA ? env.SEED_DEMO_DATA === 'true' : true,
+  seedDemo: env.SEED_DEMO_DATA === 'true', // off unless explicitly enabled (used by the test suite)
   maxPhotoBytes: Number(env.MAX_PHOTO_BYTES || 1_500_000),
   trustProxy: env.TRUST_PROXY ? Number(env.TRUST_PROXY) : (isProd ? 1 : 0),
 };

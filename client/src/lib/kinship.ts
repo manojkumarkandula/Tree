@@ -3,6 +3,7 @@
 // `describe(ego, target)` answers: "What is TARGET to EGO?"  (e.g. "Paternal uncle")
 import { FamilyGraph, shortName } from './graph';
 import type { Gender, Union } from './types';
+import { teluguTerm } from './telugu';
 
 export type RelKind = 'self' | 'blood' | 'spouse' | 'in-law' | 'step' | 'connected' | 'none';
 
@@ -23,7 +24,15 @@ export interface Relationship {
   alternatives: PathStep[][];
   notes: string[];
   degree?: number;        // genetic separation in generations (dA + dB) for blood relatives
+  /** Telugu kinship word in English letters ("Babai"), when one applies. */
+  telugu?: string;
+  /** Exact relationship in plain English, used with the Telugu word ("father's younger brother"). */
+  english?: string;
+  /** What to show: "Babai (father's younger brother)", or the English label when there is no Telugu word. */
+  display: string;
 }
+
+export interface KinshipOptions { telugu?: boolean }
 
 interface Anc { depth: number; paths: string[][] } // paths go ego → … → ancestor
 
@@ -76,7 +85,7 @@ const isFormer = (u?: Union) => u?.status === 'divorced' || u?.status === 'annul
 export class KinshipEngine {
   private ancCache = new Map<string, Map<string, Anc>>();
   private relCache = new Map<string, Relationship>();
-  constructor(readonly g: FamilyGraph) {}
+  constructor(readonly g: FamilyGraph, readonly opts: KinshipOptions = {}) {}
 
   // ---------- ancestry ----------
   ancestors(id: string): Map<string, Anc> {
@@ -113,7 +122,7 @@ export class KinshipEngine {
   }
 
   // ---------- blood relation ----------
-  private blood(a: string, b: string): Omit<Relationship, 'sentence'> | null {
+  private blood(a: string, b: string): Omit<Relationship, 'sentence' | 'display'> | null {
     const lcas = this.commonAncestors(a, b);
     if (!lcas.length) return null;
     const { dA, dB } = lcas[0];
@@ -227,14 +236,19 @@ export class KinshipEngine {
   private compute(ego: string, target: string): Relationship {
     const E = this.g.get(ego), T = this.g.get(target);
     const name = (id: string) => shortName(this.g.get(id));
-    const finish = (r: Omit<Relationship, 'sentence'>): Relationship => ({
-      ...r,
-      sentence: r.kind === 'none'
-        ? `No recorded connection between ${name(target)} and ${name(ego)}.`
-        : `${name(target)} is ${name(ego)}'s ${r.label.toLowerCase()}.`,
-    });
+    const finish = (r: Omit<Relationship, 'sentence' | 'display'>): Relationship => {
+      const te = this.opts.telugu && r.kind !== 'none' ? teluguTerm(this.g, r.path) : null;
+      const display = te ? `${te.term} (${te.english})` : r.label;
+      return {
+        ...r, telugu: te?.term, english: te?.english, display,
+        sentence: r.kind === 'none'
+          ? `No recorded connection between ${name(target)} and ${name(ego)}.`
+          : te ? `${name(target)} is ${name(ego)}'s ${te.term} (${te.english}).`
+          : `${name(target)} is ${name(ego)}'s ${r.label.toLowerCase()}.`,
+      };
+    };
     if (!E || !T) return finish(none());
-    if (ego === target) return { ...none(), kind: 'self', label: 'You', chain: '', sentence: `This is ${name(ego)}.`, path: [{ personId: ego, rel: '', edge: 'start' }] };
+    if (ego === target) return { ...none(), kind: 'self', label: 'You', display: 'You', chain: '', sentence: `This is ${name(ego)}.`, path: [{ personId: ego, rel: '', edge: 'start' }] };
 
     // 1. Direct recorded non-kin parent links (step / foster / guardian)
     const directParent = this.g.parentsOf(ego).find((p) => p.id === target && !['biological', 'adoptive'].includes(p.type));
@@ -316,7 +330,7 @@ export class KinshipEngine {
     });
   }
 
-  private spouseOfRelativeLabel(r: Omit<Relationship, 'sentence'>, g: Gender, u: Union) {
+  private spouseOfRelativeLabel(r: Omit<Relationship, 'sentence' | 'display'>, g: Gender, u: Union) {
     const former = isFormer(u) ? 'former ' : '';
     const relLabel = r.label.toLowerCase();
     const first = r.path[1];
@@ -331,7 +345,7 @@ export class KinshipEngine {
     return `${former}${relLabel}'s ${spouseTerm(g, u)}`.replace(/ex-/, '');
   }
 
-  private relativeOfSpouseLabel(r: Omit<Relationship, 'sentence'>, g: Gender, spouseGender: Gender, u: Union) {
+  private relativeOfSpouseLabel(r: Omit<Relationship, 'sentence' | 'display'>, g: Gender, spouseGender: Gender, u: Union) {
     const former = isFormer(u) ? 'former ' : '';
     const n = r.path.length;
     const allUp = r.path.every((s, i) => i === 0 || s.edge === 'up');
@@ -390,7 +404,7 @@ function genderOrder(g?: Gender) { return g === 'male' ? 0 : g === 'female' ? 1 
 function latest(us: Union[]) {
   return [...us].sort((a, b) => Number(isFormer(a)) - Number(isFormer(b)) || (b.marriage_date ?? '').localeCompare(a.marriage_date ?? ''))[0];
 }
-function none(): Omit<Relationship, 'sentence'> {
+function none(): Omit<Relationship, 'sentence' | 'display'> {
   return { kind: 'none', label: 'No known relation', chain: '', commonAncestors: [], path: [], alternatives: [], notes: [] };
 }
 export function chainText(path: PathStep[]) {

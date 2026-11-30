@@ -8,6 +8,8 @@ import type { TreeData, User } from './lib/types';
 type Theme = 'light' | 'dark' | 'system';
 interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error' }
 
+export type KinLang = 'te' | 'en';
+
 interface Ctx {
   data: TreeData | null;
   graph: FamilyGraph;
@@ -27,6 +29,9 @@ interface Ctx {
   setPerspective: (id: string | null) => void;
   theme: Theme;
   setTheme: (t: Theme) => void;
+  /** Relationship names: Telugu word + English, or English only. */
+  kinLang: KinLang;
+  setKinLang: (l: KinLang) => void;
   queue: QueuedOp[];
   syncing: boolean;
   refresh: () => Promise<void>;
@@ -64,6 +69,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<User | null>(null);
   const [perspective, setPerspectiveState] = useState<string | null>(() => lsGet('fh.perspective'));
   const [theme, setThemeState] = useState<Theme>(() => (lsGet('fh.theme') as Theme) || 'system');
+  const [kinLang, setKinLangState] = useState<KinLang>(() => (lsGet('fh.kinLang') as KinLang) || 'te');
   const [syncing, setSyncing] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [reachable, setReachable] = useState(true);
@@ -126,6 +132,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   const setTheme = (t: Theme) => { setThemeState(t); lsSet('fh.theme', t); };
+  const setKinLang = (l: KinLang) => { setKinLangState(l); lsSet('fh.kinLang', l); };
   const setPerspective = (id: string | null) => { setPerspectiveState(id); lsSet('fh.perspective', id); };
 
   // ---------- sync queue ----------
@@ -227,13 +234,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const data = useMemo(() => (snapshot ? applyQueue(snapshot, queue) : null), [snapshot, queue]);
   const graph = useMemo(() => new FamilyGraph(data ?? EMPTY), [data]);
-  const engine = useMemo(() => new KinshipEngine(graph), [graph]);
+  const engine = useMemo(() => new KinshipEngine(graph, { telugu: kinLang === 'te' }), [graph, kinLang]);
   const validPerspective = perspective && graph.get(perspective) ? perspective : null;
 
   const value: Ctx = {
     data, graph, engine, loading, loadError, fromCache, lastSynced: snapshot?.generatedAt ?? null, online, connected: online && reachable, user, authReady,
     canEdit: user?.role === 'editor' || user?.role === 'admin', isAdmin: user?.role === 'admin',
-    perspective: validPerspective, setPerspective, theme, setTheme, queue, syncing, refresh, enqueue, flush,
+    perspective: validPerspective, setPerspective, theme, setTheme, kinLang, setKinLang, queue, syncing, refresh, enqueue, flush,
     resolveConflict, retryOp, discardOp, login, logout, setUser, toast, toasts,
   };
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;

@@ -88,6 +88,7 @@ body {
 textarea.input { @apply h-auto py-2.5 leading-relaxed; }
 select.input { @apply pr-8; }
 @utility label { @apply block text-[13px] font-medium text-muted mb-1.5; }
+@utility glass { @apply bg-surface/70 backdrop-blur-xl border border-line/60 shadow-[0_6px_24px_-6px_rgb(0_0_0/0.18)]; }
 @utility chip { @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium; }
 @utility section-title { @apply font-display text-xl sm:text-2xl font-semibold tracking-tight; }
 
@@ -119,3 +120,8 @@ select.input { @apply pr-8; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* Immersive (full-screen) tree */
+.tree-immersive .react-flow__controls { border-radius: 999px; border: 1px solid color-mix(in oklab, var(--line) 60%, transparent); background: color-mix(in oklab, var(--surface) 70%, transparent); backdrop-filter: blur(20px); box-shadow: 0 6px 24px -6px rgb(0 0 0 / .18); }
+.tree-immersive .react-flow__controls-button { background: transparent; border-bottom: 0; width: 40px; height: 40px; }
+.tree-immersive .react-flow__controls-button:hover { background: color-mix(in oklab, var(--ink) 7%, transparent); }

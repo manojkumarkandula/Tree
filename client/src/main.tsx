@@ -4,7 +4,7 @@ import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import './index.css';
 import { AppProvider } from './store';
 import { AppShell } from './components/AppShell';
-import { Home, FullTree } from './pages/Home';
+import { Home } from './pages/Home';
 import { PersonPage } from './pages/PersonPage';
 import { FinderPage } from './pages/Finder';
 import { TimelinePage } from './pages/Timeline';
@@ -21,11 +21,11 @@ import { Empty } from './components/ui';
 function App() {
   return (
     <Routes>
-      <Route path="/tree" element={<AppShell bare><FullTree /></AppShell>} />
+      <Route path="/" element={<AppShell immersive><Home /></AppShell>} />
+      <Route path="/tree" element={<AppShell immersive><Home /></AppShell>} />
       <Route path="*" element={
         <AppShell>
           <Routes>
-            <Route path="/" element={<Home />} />
             <Route path="/person/:id" element={<PersonPage />} />
             <Route path="/finder" element={<FinderPage />} />
             <Route path="/timeline" element={<TimelinePage />} />

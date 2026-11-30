@@ -97,4 +97,3 @@ Passwords: ≥ 10 characters with letters and numbers, hashed with bcrypt (cost 
 | GET | `/admin/stats` | admin | Counts and database type |
 | GET | `/admin/export` | admin | Full JSON backup download |
 | POST | `/admin/demo/clear` | admin | Delete all `is_demo` records |
-| POST | `/admin/demo/load` | admin | Load the demo family |

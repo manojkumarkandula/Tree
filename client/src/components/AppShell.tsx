@@ -16,12 +16,19 @@ const mainNav = [
   { to: '/timeline', label: 'History', icon: Clock },
 ];
 
-export function PerspectiveButton({ full }: { full?: boolean }) {
+export function PerspectiveButton({ full, floating }: { full?: boolean; floating?: boolean }) {
   const { perspective, graph, setPerspective, toast } = useApp();
   const [open, setOpen] = useState(false);
   const me = perspective ? graph.get(perspective) : null;
   return (
     <>
+      {floating ? (
+        <button onClick={() => setOpen(true)} title={me ? `Viewing as ${shortName(me)}` : 'Who are you in this family?'} aria-label={me ? `Viewing as ${shortName(me)}. Change` : 'Choose who you are'}
+          className={`glass h-12 rounded-full flex items-center gap-2 transition hover:scale-[1.03] ${me ? 'p-1 sm:pr-4' : 'pl-1.5 pr-4'}`}>
+          {me ? <Avatar person={me} size={40} ring="var(--gold)" /> : <span className="grid place-items-center size-9 rounded-full bg-accent text-accent-ink"><UserCircle2 size={20} /></span>}
+          <span className={`text-sm font-semibold max-w-[140px] truncate ${me ? 'hidden sm:block' : ''}`}>{me ? shortName(me) : 'Who are you?'}</span>
+        </button>
+      ) : (
       <button onClick={() => setOpen(true)}
         className={`flex items-center gap-2 rounded-full border transition min-w-0 ${full ? 'w-full p-2 pr-4 border-line bg-surface hover:border-accent' : 'h-10 pl-1 pr-3 border-line bg-surface hover:border-accent'}`}>
         {me ? <Avatar person={me} size={full ? 40 : 30} ring="var(--gold)" /> : <span className={`grid place-items-center rounded-full bg-accent-soft text-accent ${full ? 'size-10' : 'size-[30px]'}`}><UserCircle2 size={full ? 22 : 18} /></span>}
@@ -30,6 +37,7 @@ export function PerspectiveButton({ full }: { full?: boolean }) {
           <span className="block text-sm font-semibold truncate leading-tight mt-0.5">{me ? shortName(me) : 'Choose yourself'}</span>
         </span>
       </button>
+      )}
       <Modal open={open} onClose={() => setOpen(false)} title="Who are you in this family?">
         <p className="text-sm text-muted mb-4">Pick your own profile. The tree stays the same, but every relationship is then described from your point of view — “your grandmother”, “your cousin” and so on. This is saved on this device only.</p>
         <PersonPicker value={perspective} autoFocus onChange={(id) => {
@@ -42,12 +50,13 @@ export function PerspectiveButton({ full }: { full?: boolean }) {
   );
 }
 
-export function StatusPill() {
+export function StatusPill({ quiet }: { quiet?: boolean }) {
   const { connected: online, queue, syncing, fromCache } = useApp();
   const pending = queue.length;
   const problem = queue.some((q) => q.status === 'conflict' || q.status === 'failed' || q.status === 'auth');
+  if (quiet && online && !pending && !problem && !syncing) return null;
   return (
-    <Link to="/sync" title="Sync status" className={`chip h-8 border ${!online ? 'bg-warn/12 text-warn border-warn/30' : problem ? 'bg-danger/10 text-danger border-danger/30' : 'bg-surface border-line text-muted'}`}>
+    <Link to="/sync" title="Sync status" className={`chip border ${quiet ? 'h-12 px-4 rounded-full backdrop-blur-xl shadow-[0_6px_24px_-6px_rgb(0_0_0/0.18)] ' : 'h-8 '}${!online ? 'bg-warn/12 text-warn border-warn/30' : problem ? 'bg-danger/10 text-danger border-danger/30' : 'bg-surface border-line text-muted'}`}>
       {syncing ? <RefreshCw size={13} className="animate-spin" /> : online ? <Wifi size={13} /> : <WifiOff size={13} />}
       <span className="hidden sm:inline">{!online ? 'Offline' : syncing ? 'Syncing' : fromCache ? 'Cached' : 'Online'}</span>
       {pending > 0 && <span className="inline-flex items-center gap-0.5"><CloudUpload size={13} />{pending}</span>}
@@ -55,22 +64,14 @@ export function StatusPill() {
   );
 }
 
-export function AppShell({ children, bare }: { children: ReactNode; bare?: boolean }) {
-  const { data, user, canEdit, isAdmin, theme, setTheme, logout } = useApp();
+export function AppShell({ children, bare, immersive }: { children: ReactNode; bare?: boolean; immersive?: boolean }) {
+  const { data, user, isAdmin, setTheme } = useApp();
   const [menu, setMenu] = useState(false);
   const loc = useLocation();
-  const nav = useNavigate();
   const siteName = data?.settings.siteName || 'Family Heritage';
   const dark = document.documentElement.classList.contains('dark');
 
-  const moreLinks = [
-    { to: '/stats', label: 'Family statistics', icon: BarChart3, show: true },
-    { to: '/sync', label: 'Offline & sync status', icon: CloudUpload, show: true },
-    { to: '/settings', label: 'Settings', icon: Settings, show: true },
-    { to: '/edit/new', label: 'Add family member', icon: Plus, show: canEdit },
-    { to: '/admin', label: 'Admin dashboard', icon: Shield, show: canEdit },
-    { to: '/admin/users', label: 'Users & permissions', icon: Users, show: isAdmin },
-  ].filter((l) => l.show);
+  if (immersive) return <>{children}<Toasts /><UpdatePrompt /></>;
 
   return (
     <div className="min-h-dvh flex flex-col">
@@ -128,18 +129,41 @@ export function AppShell({ children, bare }: { children: ReactNode; bare?: boole
         </div>
       </nav>
 
-      {/* Drawer menu */}
-      {menu && (
-        <div className="fixed inset-0 z-50 bg-black/40 fade-in" onClick={() => setMenu(false)}>
+      <MenuDrawer open={menu} onClose={() => setMenu(false)} />
+      <Toasts />
+      <UpdatePrompt />
+    </div>
+  );
+}
+
+export function MenuDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { user, canEdit, isAdmin, theme, setTheme, logout } = useApp();
+  const nav = useNavigate();
+  const dark = document.documentElement.classList.contains('dark');
+  const links = [
+    { to: '/', label: 'Family tree', icon: Network, show: true },
+    { to: '/search', label: 'Search & filters', icon: Search, show: true },
+    { to: '/finder', label: 'Relationship finder', icon: Route, show: true },
+    { to: '/timeline', label: 'Family history', icon: Clock, show: true },
+    { to: '/stats', label: 'Family statistics', icon: BarChart3, show: true },
+    { to: '/sync', label: 'Offline & sync status', icon: CloudUpload, show: true },
+    { to: '/settings', label: 'Settings', icon: Settings, show: true },
+    { to: '/edit/new', label: 'Add family member', icon: Plus, show: canEdit },
+    { to: '/admin', label: 'Admin dashboard', icon: Shield, show: canEdit },
+    { to: '/admin/users', label: 'Users & permissions', icon: Users, show: isAdmin },
+  ].filter((l) => l.show);
+  if (!open) return null;
+  return (
+        <div className="fixed inset-0 z-50 bg-black/40 fade-in" onClick={() => onClose()}>
           <aside className="absolute right-0 top-0 bottom-0 w-[min(88vw,360px)] bg-bg border-l border-line p-4 overflow-auto pt-safe sheet-enter" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <span className="font-display text-lg font-semibold">Menu</span>
-              <button className="icon-btn" onClick={() => setMenu(false)} aria-label="Close menu"><X size={20} /></button>
+              <button className="icon-btn" onClick={() => onClose()} aria-label="Close menu"><X size={20} /></button>
             </div>
-            <div className="mb-4" onClick={() => setMenu(false)}><PerspectiveButton full /></div>
-            <div className="space-y-1">
-              {moreLinks.map((l) => (
-                <Link key={l.to} to={l.to} onClick={() => setMenu(false)} className="flex items-center gap-3 h-12 px-3 rounded-xl hover:bg-surface-2 text-[15px]">
+            <div className="mb-4"><PerspectiveButton full /></div>
+            <div className="space-y-0.5">
+              {links.map((l) => (
+                <Link key={l.to} to={l.to} onClick={() => onClose()} className="flex items-center gap-3 h-12 px-3 rounded-xl hover:bg-surface-2 text-[15px]">
                   <l.icon size={19} className="text-muted" /> {l.label}
                 </Link>
               ))}
@@ -152,19 +176,15 @@ export function AppShell({ children, bare }: { children: ReactNode; bare?: boole
               {user ? (
                 <>
                   <div className="text-sm px-3 mb-2"><div className="font-medium truncate">{user.display_name || user.email}</div><div className="text-xs text-muted">{user.email} · {user.role}</div></div>
-                  <button className="w-full flex items-center gap-3 h-12 px-3 rounded-xl hover:bg-surface-2 text-[15px] text-danger" onClick={async () => { setMenu(false); await logout(); nav('/'); }}>
+                  <button className="w-full flex items-center gap-3 h-12 px-3 rounded-xl hover:bg-surface-2 text-[15px] text-danger" onClick={async () => { onClose(); await logout(); nav('/'); }}>
                     <LogOut size={19} /> Sign out
                   </button>
                 </>
               ) : (
-                <Link to="/login" onClick={() => setMenu(false)} className="btn-primary w-full"><LogIn size={17} /> Sign in to edit</Link>
+                <Link to="/login" onClick={() => onClose()} className="btn-primary w-full"><LogIn size={17} /> Sign in to edit</Link>
               )}
             </div>
           </aside>
         </div>
-      )}
-      <Toasts />
-      <UpdatePrompt />
-    </div>
   );
 }

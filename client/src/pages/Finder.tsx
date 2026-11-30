@@ -52,13 +52,14 @@ export function FinderPage() {
                 <Avatar person={B} size={52} />
                 <div className="min-w-0">
                   <div className="text-sm text-muted">{shortName(B)} is {shortName(A)}’s</div>
-                  <div className="font-display text-2xl sm:text-3xl font-semibold text-accent leading-tight">{result.kind === 'none' ? 'Not connected' : result.label}</div>
+                  <div className="font-display text-2xl sm:text-3xl font-semibold text-accent leading-tight">{result.kind === 'none' ? 'Not connected' : result.telugu ?? result.label}</div>
+                  {result.telugu && <div className="text-sm text-muted mt-0.5">{shortName(A)}’s {result.english}</div>}
                 </div>
               </div>
               {reverse && reverse.kind !== 'none' && result.kind !== 'self' && (
-                <div className="text-sm rounded-xl bg-surface-2 p-3">Reverse: <b>{shortName(A)}</b> is {shortName(B)}’s <b className="text-accent">{reverse.label.toLowerCase()}</b>.</div>
+                <div className="text-sm rounded-xl bg-surface-2 p-3">Reverse: <b>{shortName(A)}</b> is {shortName(B)}’s <b className="text-accent">{reverse.telugu ? reverse.display : reverse.label.toLowerCase()}</b>.</div>
               )}
-              {result.chain && result.kind !== 'connected' && result.chain.toLowerCase() !== result.label.toLowerCase() && (
+              {result.chain && result.kind !== 'connected' && !result.telugu && result.chain.toLowerCase() !== result.label.toLowerCase() && (
                 <div className="text-sm mt-3"><span className="text-muted">In plain words:</span> {shortName(A)}’s {result.chain}.</div>
               )}
               {result.notes.length > 0 && (

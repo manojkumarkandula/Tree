@@ -84,8 +84,8 @@ export function matchPeople(persons: Person[], q: string) {
   });
 }
 
-export function PersonPicker({ value, onChange, placeholder = 'Search family members…', exclude, autoFocus, label, inline }: {
-  value: string | null; onChange: (id: string | null) => void; placeholder?: string; exclude?: string[]; autoFocus?: boolean; label?: string; inline?: boolean;
+export function PersonPicker({ value, onChange, placeholder = 'Search family members…', exclude, autoFocus, label, inline, bare }: {
+  value: string | null; onChange: (id: string | null) => void; placeholder?: string; exclude?: string[]; autoFocus?: boolean; label?: string; inline?: boolean; bare?: boolean;
 }) {
   const { data, graph } = useApp();
   const [q, setQ] = useState('');
@@ -110,12 +110,12 @@ export function PersonPicker({ value, onChange, placeholder = 'Search family mem
       ) : (
         <div className="relative">
           <Search size={17} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
-          <input className="input pl-9" placeholder={placeholder} value={q} autoFocus={autoFocus || open}
+          <input className={bare ? 'w-full h-11 bg-transparent pl-9 pr-3 text-[15px] text-ink placeholder:text-muted outline-none' : 'input pl-9'} placeholder={placeholder} value={q} autoFocus={autoFocus || open}
             onFocus={() => setOpen(true)} onChange={(e) => { setQ(e.target.value); setOpen(true); }} aria-label={label || placeholder} />
         </div>
       )}
       {(open || (inline && !selected)) && (
-        <div className={inline ? 'mt-2 max-h-[50dvh] overflow-auto -mx-1' : 'absolute z-50 mt-1.5 w-full max-h-72 overflow-auto card p-1 fade-in'}>
+        <div className={inline ? 'mt-2 max-h-[50dvh] overflow-auto -mx-1' : `absolute z-50 mt-1.5 ${bare ? '-left-11 -right-1 mt-3' : 'w-full'} max-h-72 overflow-auto card p-1 fade-in`}>
           {results.length === 0 && <div className="p-3 text-sm text-muted">No matches</div>}
           {results.map((p) => (
             <button type="button" key={p.id} onClick={() => { onChange(p.id); setOpen(false); setQ(''); }}
@@ -136,7 +136,7 @@ export function PersonPicker({ value, onChange, placeholder = 'Search family mem
 export function Toasts() {
   const { toasts } = useApp();
   return (
-    <div className="fixed z-[70] left-1/2 -translate-x-1/2 bottom-24 sm:bottom-6 flex flex-col gap-2 w-[min(92vw,420px)] pointer-events-none" aria-live="polite">
+    <div className="fixed z-[70] left-1/2 -translate-x-1/2 bottom-24 flex flex-col gap-2 w-[min(92vw,420px)] pointer-events-none" aria-live="polite">
       {toasts.map((t) => (
         <div key={t.id} className={`fade-in pointer-events-auto rounded-2xl px-4 py-3 text-sm shadow-card border ${
           t.tone === 'error' ? 'bg-danger text-white border-transparent' : t.tone === 'ok' ? 'bg-accent text-accent-ink border-transparent' : 'bg-surface text-ink border-line'}`}>

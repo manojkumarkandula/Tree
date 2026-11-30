@@ -3,51 +3,46 @@ import {
   ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow, useNodesInitialized,
   type Node, type Edge, type NodeProps,
 } from '@xyflow/react';
-import { ChevronDown, ChevronUp, Maximize2, Users, GitBranch, Network, LayoutGrid, Rows3 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Maximize2, Users, GitBranch, Network, LayoutGrid, Rows3, Plus, LogIn } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useApp } from '../store';
 import { layoutTree, visiblePeople, type ViewMode } from '../lib/layout';
 import { lifespan, shortName } from '../lib/graph';
 import { Avatar, genColor, PersonPicker } from './ui';
 import { CompactView } from './CompactView';
 
-type PersonData = { id: string; rel?: string; isYou: boolean; selected: boolean; gen: number; hasKids: boolean; collapsed: boolean; dim: boolean; mini: boolean; onToggle: (id: string) => void };
+type PersonData = { id: string; size: number; rel?: string; isYou: boolean; selected: boolean; gen: number; hasKids: boolean; collapsed: boolean; dim: boolean; mini: boolean; onToggle: (id: string) => void };
 type PersonNodeT = Node<PersonData, 'person'>;
 
+// Tree nodes show the person's photo (initials when there is no photo) with their first name below.
+// Full name, dates and relationship are in the tooltip and the profile that opens on tap.
 const PersonNode = memo(function PersonNode({ data }: NodeProps<PersonNodeT>) {
   const { graph } = useApp();
   const p = graph.get(data.id);
   if (!p) return null;
-  if (data.mini) {
-    return (
-      <div className={`flex flex-col items-center w-[72px] transition-opacity ${data.dim ? 'opacity-35' : ''}`} title={shortName(p)}>
-        <Handle type="target" position={Position.Top} />
-        <Avatar person={p} size={44} ring={data.isYou ? 'var(--accent)' : data.selected ? 'var(--gold)' : genColor(data.gen)} />
-        <div className="mt-1 text-[11px] font-medium leading-tight text-center line-clamp-2 text-ink">{p.first_name || p.nickname}</div>
-        <Handle type="source" position={Position.Bottom} />
-      </div>
-    );
-  }
+  const label = [shortName(p), lifespan(p), data.rel].filter(Boolean).join(' · ');
+  const first = p.first_name || p.nickname || p.last_name || '?';
+  const ring = data.isYou ? 'var(--gold)' : data.selected ? 'var(--accent)' : genColor(data.gen);
   return (
-    <div className={`group relative w-full h-full rounded-2xl border bg-surface shadow-card flex items-center gap-2.5 pl-3 pr-2 transition-all
-      ${data.selected ? 'border-accent ring-2 ring-accent/30' : 'border-line'} ${data.isYou ? 'ring-2 ring-gold/70' : ''} ${data.dim ? 'opacity-35' : ''}
-      ${p._pending ? 'border-dashed border-warn' : ''}`}>
+    <div className={`relative flex flex-col items-center w-full h-full transition-opacity ${data.dim ? 'opacity-35' : ''}`} title={label} aria-label={label} role="button">
       <Handle type="target" position={Position.Top} />
-      <span className="absolute left-0 top-3 bottom-3 w-1 rounded-r-full" style={{ background: genColor(data.gen) }} />
-      <Avatar person={p} size={40} />
-      <div className="min-w-0 flex-1">
-        <div className="text-[13.5px] font-semibold leading-tight truncate">{shortName(p)}</div>
-        <div className="text-[11.5px] text-muted truncate">{lifespan(p) || ' '}{!p.is_living && ' †'}</div>
-        {data.rel && (
-          <div className={`mt-0.5 text-[10.5px] leading-tight font-semibold truncate ${data.isYou ? 'text-gold' : 'text-accent'}`}>{data.rel}</div>
+      <div className={`relative rounded-full mt-[3px] transition-transform hover:scale-105 ${p._pending ? 'outline-2 outline-dashed outline-warn outline-offset-4' : ''}`}>
+        <Avatar person={p} size={data.size} ring={ring} />
+        {data.hasKids && !data.mini && (
+          <button
+            className="nodrag absolute -bottom-1 -right-1 size-5 rounded-full bg-surface border border-line shadow grid place-items-center text-muted hover:text-ink"
+            onClick={(e) => { e.stopPropagation(); data.onToggle(data.id); }}
+            aria-label={data.collapsed ? 'Expand branch' : 'Collapse branch'} title={data.collapsed ? 'Expand branch' : 'Collapse branch'}>
+            {data.collapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+          </button>
         )}
       </div>
-      {data.hasKids && (
-        <button
-          className="nodrag absolute -bottom-3 left-1/2 -translate-x-1/2 size-6 rounded-full bg-surface border border-line shadow grid place-items-center text-muted hover:text-ink"
-          onClick={(e) => { e.stopPropagation(); data.onToggle(data.id); }}
-          aria-label={data.collapsed ? 'Expand branch' : 'Collapse branch'} title={data.collapsed ? 'Expand branch' : 'Collapse branch'}>
-          {data.collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-        </button>
+      {!data.mini && (
+        <div
+          className={`mt-1 px-1 max-w-[calc(100%+18px)] truncate text-center text-[11px] leading-tight rounded ${data.isYou ? 'font-bold text-ink' : 'font-medium text-ink/85'} ${data.selected ? 'bg-accent/15' : ''}`}
+          style={{ textShadow: '0 0 3px var(--bg), 0 0 3px var(--bg)' }}>
+          {first}
+        </div>
       )}
       <Handle type="source" position={Position.Bottom} />
     </div>
@@ -80,9 +75,11 @@ interface Props {
   className?: string;
   initialMode?: ViewMode | 'compact';
   showToolbar?: boolean;
+  /** Full-screen tree with floating, minimal controls. */
+  immersive?: boolean;
 }
 
-function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 'family', showToolbar = true }: Props) {
+function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 'family', showToolbar = true, immersive = false }: Props) {
   const { graph, engine, perspective } = useApp();
   const [mode, setMode] = useState<ViewMode | 'compact'>(initialMode);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -105,15 +102,15 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   const { nodes, edges } = useMemo(() => {
     if (mode === 'compact') return { nodes: [], edges: [] };
     const ids = visiblePeople(graph, layoutMode, focusKey, collapsed);
-    const size = mini ? { nodeW: 72, nodeH: 70 } : isMobile ? { nodeW: 184, nodeH: 68 } : { nodeW: 196, nodeH: 70 };
+    const size = mini ? { nodeW: 40, nodeH: 40 } : isMobile ? { nodeW: 56, nodeH: 74 } : { nodeW: 64, nodeH: 82 };
     const lay = layoutTree(graph, ids, { ...size, compact: mini || isMobile });
     const hl = new Set(highlight ?? []);
     const nodes: Node[] = lay.nodes.map((n) => n.kind === 'person'
       ? {
         id: n.id, type: 'person', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: false,
         data: {
-          id: n.id, gen: gens.get(n.id) ?? 0, isYou: n.id === perspective, selected: n.id === selectedId,
-          rel: perspective ? (n.id === perspective ? 'You' : engine.describe(perspective, n.id).label) : undefined,
+          id: n.id, size: n.w - 6, gen: gens.get(n.id) ?? 0, isYou: n.id === perspective, selected: n.id === selectedId,
+          rel: perspective ? (n.id === perspective ? 'You' : engine.describe(perspective, n.id).display) : undefined,
           hasKids: graph.childrenOf(n.id).length > 0 && layoutMode !== 'ancestors', collapsed: collapsed.has(n.id),
           dim: hl.size > 0 && !hl.has(n.id), mini, onToggle: toggle,
         } satisfies PersonData,
@@ -148,9 +145,9 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   position.current = () => {
     // Phones: a whole family fitted to 375px is unreadable, so start centred on the focus person at a legible zoom.
     const anchor = nodes.find((n) => n.id === (selectedId ?? perspective)) ?? nodes.find((n) => n.id === focus);
-    if (isMobile && !mini && nodes.length > 10 && anchor) {
-      rf.setCenter(anchor.position.x + (anchor.width ?? 0) / 2, anchor.position.y + (anchor.height ?? 0) / 2 + 80, { zoom: 0.8, duration: 300 });
-    } else rf.fitView({ padding: 0.15, duration: 300, maxZoom: 1 });
+    if (isMobile && !mini && nodes.length > 20 && anchor) {
+      rf.setCenter(anchor.position.x + (anchor.width ?? 0) / 2, anchor.position.y + (anchor.height ?? 0) / 2 + 80, { zoom: 1.1, duration: 300 });
+    } else rf.fitView({ padding: immersive ? { top: '88px', bottom: '96px', left: '24px', right: '24px' } : 0.15, duration: 300, maxZoom: 1 });
   };
   useEffect(() => {
     // React Flow may not be ready on the first frames; position again shortly after to be safe.
@@ -163,9 +160,36 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
     if (n) rf.setCenter(n.position.x + (n.width ?? 0) / 2, n.position.y + (n.height ?? 0) / 2 + (isMobile ? 120 : 0), { zoom: Math.max(rf.getZoom(), isMobile ? 0.85 : 1), duration: 400 });
   }, [selectedId]); // eslint-disable-line
 
+  const scoped = (mode === 'descendants' || mode === 'ancestors') && !selectedId;
+
   return (
-    <div className={`relative flex flex-col ${className}`}>
-      {showToolbar && (
+    <div className={`relative flex flex-col ${immersive ? 'tree-immersive' : ''} ${className}`}>
+      {immersive && showToolbar && (
+        <div className="absolute z-10 left-1/2 -translate-x-1/2 bottom-[calc(16px+env(safe-area-inset-bottom))] flex flex-col items-center gap-2">
+          {collapsed.size > 0 && mode !== 'compact' && (
+            <button className="glass chip h-8 px-3 text-[12px] text-ink" onClick={() => setCollapsed(new Set())}>
+              <Maximize2 size={13} /> Expand all
+            </button>
+          )}
+          <div className="glass rounded-full p-1 flex items-center gap-0.5" role="tablist" aria-label="Tree view">
+            {VIEW_MODES.map((m) => {
+              const on = mode === m.id;
+              return (
+                <button key={m.id} onClick={() => setMode(m.id)} role="tab" aria-selected={on} aria-label={m.label} title={m.label}
+                  className={`h-10 rounded-full inline-flex items-center justify-center gap-1.5 text-[13px] font-medium transition-all ${on ? 'bg-accent text-accent-ink px-3.5' : 'w-10 text-muted hover:text-ink'}`}>
+                  <m.icon size={17} />{on && <span className="whitespace-nowrap">{m.label}</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {immersive && scoped && (
+        <div className="absolute z-10 left-1/2 -translate-x-1/2 bottom-[calc(76px+env(safe-area-inset-bottom))] glass chip h-8 px-3 text-[12px] text-muted whitespace-nowrap">
+          {mode === 'descendants' ? 'Descendants' : 'Ancestors'} of <b className="text-ink">{shortName(graph.get(focus ?? ''))}</b>
+        </div>
+      )}
+      {!immersive && showToolbar && (
         <div className="flex items-center gap-2 p-2 border-b border-line bg-surface/80 backdrop-blur overflow-x-auto scrollbar-none">
           {VIEW_MODES.map((m) => (
             <button key={m.id} onClick={() => setMode(m.id)}
@@ -180,7 +204,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
           )}
         </div>
       )}
-      {(mode === 'descendants' || mode === 'ancestors') && !selectedId && (
+      {!immersive && scoped && (
         <div className="px-3 py-2 text-xs text-muted bg-surface-2 border-b border-line">
           Showing {mode} of <b className="text-ink">{shortName(graph.get(focus ?? ''))}</b>. Tap anyone to re-centre.
         </div>
@@ -189,7 +213,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
         {mode === 'compact' ? (
           <CompactView personId={focus} onSelect={onSelect} />
         ) : nodes.length === 0 ? (
-          <div className="absolute inset-0 grid place-items-center text-muted text-sm p-6 text-center">No family members yet.</div>
+          <EmptyTree />
         ) : (
           <ReactFlow
             nodes={nodes} edges={edges} nodeTypes={nodeTypes}
@@ -199,13 +223,32 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
             panOnScroll={!isMobile} zoomOnPinch preventScrolling proOptions={{ hideAttribution: true }}
             onlyRenderVisibleElements={nodes.length > 300}
           >
-            <Background gap={22} size={1} color="var(--line)" />
-            <Controls showInteractive={false} position="bottom-right" />
-            {!isMobile && nodes.length > 20 && (
+            <Background gap={immersive ? 28 : 22} size={1} color="var(--line)" />
+            {!(immersive && isMobile) && <Controls showInteractive={false} position="bottom-right" style={immersive ? { margin: 16 } : undefined} />}
+            {!immersive && !isMobile && nodes.length > 20 && (
               <MiniMap pannable zoomable position="bottom-left" nodeColor={(n) => (n.type === 'person' ? genColor((n.data as PersonData).gen) : 'transparent')} nodeStrokeWidth={0} maskColor="rgb(0 0 0 / 0.06)" />
             )}
           </ReactFlow>
         )}
+      </div>
+    </div>
+  );
+}
+
+function EmptyTree() {
+  const { canEdit, user } = useApp();
+  return (
+    <div className="absolute inset-0 grid place-items-center p-6">
+      <div className="text-center max-w-xs">
+        <img src="/favicon.svg" alt="" className="size-14 rounded-2xl mx-auto mb-4 opacity-90" />
+        <h2 className="font-display text-2xl font-semibold">Your family tree starts here</h2>
+        <p className="text-sm text-muted mt-2">
+          {canEdit ? 'Add the first person, then connect parents, children and spouses from their profile.'
+            : user ? 'An administrator needs to give you editor access before you can add people.'
+            : 'No one has been added yet. Sign in to start building the tree.'}
+        </p>
+        {canEdit ? <Link to="/edit/new" className="btn-primary mt-5"><Plus size={17} /> Add the first person</Link>
+          : !user && <Link to="/login" className="btn-primary mt-5"><LogIn size={17} /> Sign in</Link>}
       </div>
     </div>
   );

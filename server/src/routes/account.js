@@ -7,7 +7,7 @@ import {
 } from '../auth.js';
 import { parse, loginSchema, setupSchema, userCreate, userUpdate, settingsUpdate } from '../schemas.js';
 import { audit, getSettings, HttpError } from '../services.js';
-import { loadDemoData, clearDemoData } from '../seed.js';
+import { clearDemoData } from '../seed.js';
 
 export const account = Router();
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -167,12 +167,6 @@ account.post('/admin/demo/clear', admin, wrap(async (req, res) => {
   const n = await clearDemoData();
   await audit(db, req.user, 'demo', 'all', 'clear', null, { removed: n });
   res.json({ removed: n });
-}));
-
-account.post('/admin/demo/load', admin, wrap(async (req, res) => {
-  const n = await loadDemoData();
-  await audit(db, req.user, 'demo', 'all', 'load', null, { added: n });
-  res.json({ added: n });
 }));
 
 account.get('/admin/export', admin, wrap(async (_req, res) => {

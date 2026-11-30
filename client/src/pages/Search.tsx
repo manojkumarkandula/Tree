@@ -73,7 +73,7 @@ export function SearchPage() {
                   <div className="text-xs text-muted truncate">{[lifespan(p), p.current_location || p.birth_place].filter(Boolean).join(' · ')}</div>
                   <div className="flex items-center gap-2 mt-0.5">
                     <span className="text-[11px] font-medium" style={{ color: genColor(gens.get(p.id)) }}>Gen {(gens.get(p.id) ?? 0) + 1}</span>
-                    {perspective && <span className="text-[11px] font-semibold text-accent truncate">{p.id === perspective ? 'You' : engine.describe(perspective, p.id).label}</span>}
+                    {perspective && <span className="text-[11px] font-semibold text-accent truncate">{p.id === perspective ? 'You' : engine.describe(perspective, p.id).display}</span>}
                   </div>
                 </div>
               </Link>

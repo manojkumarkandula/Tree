@@ -12,7 +12,7 @@ export function CompactView({ personId, onSelect }: { personId: string | null; o
   const p = focus ? graph.get(focus) : null;
   if (!p) return <div className="p-6 text-center text-muted text-sm">Select someone to explore.</div>;
 
-  const rel = (id: string) => (perspective ? (id === perspective ? 'You' : engine.describe(perspective, id).label) : '');
+  const rel = (id: string) => (perspective ? (id === perspective ? 'You' : engine.describe(perspective, id).display) : '');
   const parents = graph.parentsOf(p.id);
   const partners = graph.partnersOf(p.id);
   const siblings = graph.siblingsOf(p.id);
@@ -41,7 +41,7 @@ export function CompactView({ personId, onSelect }: { personId: string | null; o
 
   return (
     <div className="absolute inset-0 overflow-auto">
-      <div className="max-w-2xl mx-auto p-4 pt-16 space-y-5 pb-28">
+      <div className="max-w-2xl mx-auto p-4 pt-24 space-y-5 pb-32">
         <Row title="Parents" count={parents.length}>
           {parents.map((x) => <Chip key={x.id} id={x.id} note={x.type !== 'biological' ? x.type : undefined} />)}
         </Row>

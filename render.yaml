@@ -29,7 +29,7 @@ services:
       - key: SETUP_TOKEN
         generateValue: true            # copy it from the dashboard to create the first admin at /setup
       - key: SEED_DEMO_DATA
-        value: "true"                  # set to "false" to start with an empty tree
+        value: "false"                 # starts with an empty tree; add your family after creating the admin
       # Optional alternative to /setup — creates the admin on first boot:
       # - key: ADMIN_EMAIL
       #   sync: false

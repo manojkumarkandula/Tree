@@ -41,7 +41,7 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   // Strategy: every group of partners (a couple, or a chain of remarriages) becomes ONE block in dagre,
   // so spouses always sit side by side. Children hang from a small union dot between their parents.
   const U = 10;
-  const gap = opts.compact ? 14 : 22;
+  const gap = Math.round(opts.nodeW * 0.35);
   const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
   // 1. partner pairs: recorded unions + implicit pairs (two parents of a child without a union record)
@@ -98,7 +98,7 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
 
   // 3. dagre over groups
   const dg = new dagre.graphlib.Graph();
-  dg.setGraph({ rankdir: 'TB', nodesep: opts.compact ? 26 : 40, ranksep: opts.compact ? 46 : 58, marginx: 20, marginy: 20, ranker: 'network-simplex' });
+  dg.setGraph({ rankdir: 'TB', nodesep: Math.round(opts.nodeW * 0.6), ranksep: Math.round(opts.nodeH * 0.9), marginx: 20, marginy: 20, ranker: 'network-simplex' });
   dg.setDefaultEdgeLabel(() => ({}));
   groups.forEach((members, i) => dg.setNode('g' + i, { width: members.length * opts.nodeW + (members.length - 1) * gap, height: opts.nodeH }));
   const gEdges = new Map<string, number>();
@@ -128,7 +128,7 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
     const ps = partners.map((p) => pos.get(p)!);
     const cx = ps.reduce((s, p) => s + p.x + p.w / 2, 0) / ps.length;
     const bottom = Math.max(...ps.map((p) => p.y + p.h));
-    unionNodes.set(uid, { id: uid, kind: 'union', x: cx - U / 2, y: bottom + (opts.compact ? 12 : 16), w: U, h: U, status: meta?.status });
+    unionNodes.set(uid, { id: uid, kind: 'union', x: cx - U / 2, y: bottom + Math.round(opts.nodeH * 0.22), w: U, h: U, status: meta?.status });
     for (const p of partners) edges.push({ id: `e:${p}:${uid}`, source: p, target: uid, kind: 'partner', former: meta?.former, pending: meta?.pending });
     return uid;
   };

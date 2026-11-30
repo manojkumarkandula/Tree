@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Monitor, Moon, Sun, Database, Trash2, Download, KeyRound } from 'lucide-react';
+import { Monitor, Moon, Sun, Database, Trash2, KeyRound } from 'lucide-react';
 import { useApp } from '../store';
 import { api, ApiError } from '../lib/api';
 import { store } from '../lib/offline';
@@ -9,9 +9,9 @@ import { PerspectiveButton } from '../components/AppShell';
 import type { Settings } from '../lib/types';
 
 export function SettingsPage() {
-  const { theme, setTheme, perspective, graph, isAdmin, user, data, refresh, toast, queue } = useApp();
+  const { theme, setTheme, kinLang, setKinLang, perspective, graph, isAdmin, user, data, refresh, toast, queue } = useApp();
   const [s, setS] = useState<Settings | null>(null);
-  const [confirm, setConfirm] = useState<null | 'clear' | 'load' | 'cache'>(null);
+  const [confirm, setConfirm] = useState<null | 'clear' | 'cache'>(null);
   const [pw, setPw] = useState({ current: '', next: '' });
   useEffect(() => { if (data) setS(data.settings); }, [data]);
   const hasDemo = data?.persons.some((p) => p.is_demo);
@@ -28,6 +28,15 @@ export function SettingsPage() {
               <button key={v} onClick={() => setTheme(v)} className={`btn-outline ${theme === v ? 'border-accent text-accent' : ''}`}><Icon size={16} />{l}</button>
             ))}
           </div>
+        </div>
+        <div>
+          <div className="label">Relationship names</div>
+          <div className="grid grid-cols-2 gap-2">
+            {([['te', 'Telugu + English'], ['en', 'English only']] as const).map(([v, l]) => (
+              <button key={v} onClick={() => setKinLang(v)} className={`btn-outline ${kinLang === v ? 'border-accent text-accent' : ''}`}>{l}</button>
+            ))}
+          </div>
+          <p className="text-xs text-muted mt-1.5">{kinLang === 'te' ? 'For example: Babai (father’s younger brother).' : 'For example: Paternal uncle.'}</p>
         </div>
         <div>
           <div className="label">Your perspective</div>
@@ -64,22 +73,19 @@ export function SettingsPage() {
             <span><b>Protect living people</b><br /><span className="text-muted">Public visitors only see names and birth years of living people.</span></span></label>
           <button className="btn-primary btn-sm" onClick={async () => { try { await api('/settings', { method: 'PUT', body: s }); await refresh(); toast('Settings saved', 'ok'); } catch (e) { toast((e as ApiError).message, 'error'); } }}>Save settings</button>
 
-          <div className="pt-4 border-t border-line space-y-2">
-            <div className="label">Demonstration data</div>
-            {hasDemo
-              ? <button className="btn-outline btn-sm text-danger" onClick={() => setConfirm('clear')}><Trash2 size={15} /> Remove demo family</button>
-              : <button className="btn-outline btn-sm" onClick={() => setConfirm('load')}><Download size={15} /> Load demo family</button>}
-            <p className="text-xs text-muted">Demo records are flagged separately — removing them never touches your real family data.</p>
-          </div>
+          {hasDemo && (
+            <div className="pt-4 border-t border-line space-y-2">
+              <div className="label">Demonstration data</div>
+              <button className="btn-outline btn-sm text-danger" onClick={() => setConfirm('clear')}><Trash2 size={15} /> Remove demo family</button>
+              <p className="text-xs text-muted">Demo records are flagged separately — removing them never touches your real family data.</p>
+            </div>
+          )}
         </section>
       )}
 
       <Confirm open={confirm === 'clear'} onClose={() => setConfirm(null)} danger title="Remove demonstration data?" confirmLabel="Remove demo data"
         message="All people, relationships and events marked as demo data will be permanently deleted. Records you added yourself are kept."
         onConfirm={async () => { const r = await api('/admin/demo/clear', { method: 'POST' }); toast(`Removed ${r.removed} demo people`, 'ok'); refresh(); }} />
-      <Confirm open={confirm === 'load'} onClose={() => setConfirm(null)} title="Load demo family?" confirmLabel="Load"
-        message="Adds a fictional five-generation family, flagged as demo data, to explore the features."
-        onConfirm={async () => { await api('/admin/demo/load', { method: 'POST' }); refresh(); }} />
       <Confirm open={confirm === 'cache'} onClose={() => setConfirm(null)} title="Clear offline data?" confirmLabel="Clear"
         message="The tree will be downloaded again next time you are online."
         onConfirm={async () => { await store.clearSnapshot(); toast('Offline copy cleared'); refresh(); }} />
