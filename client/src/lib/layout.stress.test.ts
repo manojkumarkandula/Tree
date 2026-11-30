@@ -89,6 +89,18 @@ describe('layout stays clean on random real-world families', () => {
     }, 120_000);
   }
 
+  it('never leaves empty rows or huge gaps between generations', () => {
+    const tall: string[] = [];
+    for (let seed = 1; seed <= 150; seed++) {
+      const g = randomFamily(seed, 20 + (seed % 5) * 12);
+      const lay = layoutTree(g, visiblePeople(g, 'family', null, new Set()), SIZES[0]);
+      const ys = [...new Set(lay.nodes.filter((n) => n.kind === 'person').map((n) => n.y))].sort((a, b) => a - b);
+      const gaps = ys.slice(1).map((y, i) => y - ys[i]);
+      if (gaps.length && Math.max(...gaps) > 3 * 82) tall.push(`seed ${seed}: ${ys.join(',')}`);
+    }
+    expect(tall).toEqual([]);
+  }, 120_000);
+
   it('lays out a 300-person family quickly', () => {
     const g = randomFamily(7, 300);
     const t = performance.now();
@@ -97,4 +109,24 @@ describe('layout stays clean on random real-world families', () => {
     expect(checkLayout(lay.nodes, lay.edges).overlaps).toEqual([]);
     expect(ms).toBeLessThan(3000);
   }, 60_000);
+});
+
+describe('after people are moved by hand, links re-plan themselves', () => {
+  it('random moves never make links overlap, people overlap, or leave a crossing without a bridge', () => {
+    const problems: string[] = [];
+    for (let seed = 1; seed <= 150; seed++) {
+      const g = randomFamily(seed, 20 + (seed % 5) * 12);
+      const base = layoutTree(g, visiblePeople(g, 'family', null, new Set()), SIZES[0]);
+      let s = seed * 7919;
+      const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; };
+      const offsets: Record<string, [number, number]> = {};
+      for (const id of base.basePos.keys()) if (rnd() < 0.2) offsets[id] = [Math.round((rnd() - 0.5) * 400), Math.round((rnd() - 0.5) * 60)];
+      const lay = base.route(offsets);
+      const r = checkLayout(lay.nodes, lay.edges);
+      for (const k of ['overlaps', 'crossings', 'nodeOverlaps'] as const) {
+        if (r[k].length) problems.push(`seed ${seed} ${k}: ${r[k][0]}${r[k].length > 1 ? ` (+${r[k].length - 1})` : ''}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  }, 120_000);
 });

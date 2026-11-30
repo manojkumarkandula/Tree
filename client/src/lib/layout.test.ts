@@ -113,8 +113,8 @@ describe('manual positions (admin drag)', () => {
   });
   it('moved people stay within their own generation band', () => {
     const moved = base.route({ margaret: [0, -2500], arthur: [0, 2500] });
-    expect(Math.abs(at(moved, 'margaret').y - at(base, 'margaret').y)).toBeLessThanOrEqual(82 * 0.55 + 1);
-    expect(Math.abs(at(moved, 'arthur').y - at(base, 'arthur').y)).toBeLessThanOrEqual(82 * 0.55 + 1);
+    expect(Math.abs(at(moved, 'margaret').y - at(base, 'margaret').y)).toBeLessThanOrEqual(82 * 0.4 + 1);
+    expect(Math.abs(at(moved, 'arthur').y - at(base, 'arthur').y)).toBeLessThanOrEqual(82 * 0.4 + 1);
   });
   it('while being dragged, the person follows the pointer exactly', () => {
     const moved = base.route({ james: [0, -600] }, new Set(['james']));

@@ -183,6 +183,13 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
     const bottom = Math.max(...[...Array(N).keys()].filter((i) => !lonely.includes(i)).map((i) => rank[i]));
     for (const i of lonely) rank[i] = bottom + 1;
   }
+  // No empty rows: with cousin marriages the rules above can push a family many rows down; closing the empty
+  // rows keeps every generation in the same order without leaving huge gaps (or very long links).
+  {
+    const used = [...new Set(rank.slice(0, N))].sort((x, y) => x - y);
+    const dense = new Map(used.map((r, i) => [r, i]));
+    for (let i = 0; i < N; i++) rank[i] = dense.get(rank[i])!;
+  }
   const maxRank = Math.max(0, ...rank);
 
   // 3b. Long links: a child more than one row below their parents (e.g. an uncle who married his niece) gets
@@ -385,44 +392,53 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   }
   // Stacking rule: a family's drop from its couple must not pass through a track below… so if X's couple
   // sits over Y's span, or one of Y's children sits under X's span, X's track goes above Y's.
-  const lanesPerGap = new Array<number>(maxRank + 1).fill(1);
+  // It is a function of positions, so tracks are planned again from where people really are after a move.
   const CLEAR = 14;
-  for (let r = 0; r <= maxRank; r++) {
-    const bs = buses.filter((b) => b.gapRow === r).sort((a, b) => a.lo - b.lo || a.hi - b.hi);
-    const near = (a: Bus, b: Bus) => a.lo <= b.hi + CLEAR && b.lo <= a.hi + CLEAR;
-    const inSpan = (x: number, b: Bus) => x >= b.lo - 2 && x <= b.hi + 2;
-    // weight: breaking the rule normally costs one crossing; when X's drop is in line with one of Y's
-    // child lines it would make the two lines run on top of each other, which must never happen
-    const mustBeAbove = new Map<Bus, Map<Bus, number>>(bs.map((b) => [b, new Map<Bus, number>()]));
-    for (const x of bs) for (const y of bs) {
-      if (x === y || !near(x, y)) continue;
-      const ux = unionX(x.f);
-      const inLine = y.f.children.some((c) => Math.abs(childX(c) - ux) < CLEAR);
-      if (inLine) mustBeAbove.get(y)!.set(x, 1000);
-      else if (inSpan(ux, y) || y.f.children.some((c) => inSpan(childX(c), x))) mustBeAbove.get(y)!.set(x, 1);
+  const stackLanes = (all: Bus[], uxOf: (f: Fam) => number, cxOf: (c: string) => number) => {
+    const perGap = new Array<number>(maxRank + 1).fill(1);
+    for (let r = 0; r <= maxRank; r++) {
+      const bs = all.filter((b) => b.gapRow === r).sort((a, b) => a.lo - b.lo || a.hi - b.hi);
+      const near = (a: Bus, b: Bus) => a.lo <= b.hi + CLEAR && b.lo <= a.hi + CLEAR;
+      const inSpan = (x: number, b: Bus) => x >= b.lo - 2 && x <= b.hi + 2;
+      // weight: breaking the rule normally costs one crossing; when X's drop is in line with one of Y's
+      // child lines it would make the two lines run on top of each other, which must never happen
+      const mustBeAbove = new Map<Bus, Map<Bus, number>>(bs.map((b) => [b, new Map<Bus, number>()]));
+      for (const x of bs) for (const y of bs) {
+        if (x === y || !near(x, y)) continue;
+        const ux = uxOf(x.f);
+        const inLine = y.f.children.some((c) => Math.abs(cxOf(c) - ux) < CLEAR);
+        if (inLine) mustBeAbove.get(y)!.set(x, 1000);
+        else if (inSpan(ux, y) || y.f.children.some((c) => inSpan(cxOf(c), x))) mustBeAbove.get(y)!.set(x, 1);
+      }
+      const done = new Set<Bus>();
+      const assigned: Bus[] = [];
+      while (done.size < bs.length) {
+        const left = bs.filter((b) => !done.has(b));
+        const pending = (b: Bus) => [...mustBeAbove.get(b)!].reduce((s, [x, w]) => s + (done.has(x) ? 0 : w), 0);
+        // next: a family with nothing left that must go above it (if the rule is circular, the least-blocked one)
+        const next = left.reduce((best, b) => (pending(b) < pending(best) ? b : best), left[0]);
+        const floor = Math.max(-1, ...[...mustBeAbove.get(next)!.keys()].filter((x) => done.has(x)).map((x) => x.lane)) + 1;
+        let lane = floor;
+        while (assigned.some((a) => a.lane === lane && near(a, next))) lane++;
+        next.lane = lane;
+        done.add(next); assigned.push(next);
+      }
+      perGap[r] = Math.max(1, ...bs.map((b) => b.lane + 1));
     }
-    const done = new Set<Bus>();
-    const assigned: Bus[] = [];
-    while (done.size < bs.length) {
-      const left = bs.filter((b) => !done.has(b));
-      const pending = (b: Bus) => [...mustBeAbove.get(b)!].reduce((s, [x, w]) => s + (done.has(x) ? 0 : w), 0);
-      // next: a family with nothing left that must go above it (if the rule is circular, the least-blocked one)
-      const next = left.reduce((best, b) => (pending(b) < pending(best) ? b : best), left[0]);
-      const floor = Math.max(-1, ...[...mustBeAbove.get(next)!.keys()].filter((x) => done.has(x)).map((x) => x.lane)) + 1;
-      let lane = floor;
-      while (assigned.some((a) => a.lane === lane && near(a, next))) lane++;
-      next.lane = lane;
-      done.add(next); assigned.push(next);
-    }
-    lanesPerGap[r] = Math.max(1, ...bs.map((b) => b.lane + 1));
-  }
+    return perGap;
+  };
+  const lanesPerGap = stackLanes(buses, unionX, childX);
 
   // 7. rows' vertical positions (gaps grow with the number of tracks they hold)
   const rowY: number[] = [0];
   const gapH = (r: number) => Math.max(Math.round(H * 0.5), 28 + (lanesPerGap[r] - 1) * LANE);
   for (let r = 1; r <= maxRank; r++) rowY.push(rowY[r - 1] + H + gapH(r - 1));
   const TOP = 20;
-  const busY = (b: Bus) => TOP + rowY[b.gapRow] + H + 12 + b.lane * LANE;
+  // tracks share the gap evenly; if a move needs more tracks than the gap was built for, they move closer
+  const busYIn = (b: Bus, lanes: number[]) => {
+    const step = lanes[b.gapRow] > 1 ? Math.min(LANE, (gapH(b.gapRow) - 24) / (lanes[b.gapRow] - 1)) : LANE;
+    return TOP + rowY[b.gapRow] + H + 12 + b.lane * step;
+  };
 
   // 8. nodes & paths
   const lefts = [...Array(N).keys()].map((gi) => cx[gi] - width(gi) / 2);
@@ -438,45 +454,77 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   // `dragging`: people being moved right now; they follow the pointer exactly and are tidied when dropped.
   const route = (offsets: Offsets = {}, dragging: Set<string> = new Set()) => {
   const pos = new Map<string, LayoutNode>();
-  for (const [id, b] of basePos) {
-    const o = offsets[id];
-    pos.set(id, { id, kind: 'person', x: b.x + (o?.[0] ?? 0), y: b.y + (o?.[1] ?? 0), w: W, h: H });
+  for (const [id, b] of basePos) pos.set(id, { id, kind: 'person', x: b.x, y: b.y, w: W, h: H });
+  // A couple (or a remarriage chain) moves as one, so partner lines stay short and never fold over each
+  // other; children's links stretch to follow. The block uses the move of whichever partner was moved most.
+  const blocks = groups.map((members) => members.filter((m) => pos.has(m))).filter((m) => m.length);
+  const delta = new Map<string[], [number, number]>();
+  for (const m of blocks) {
+    const os = m.map((id) => offsets[id]).filter((o): o is [number, number] => !!o);
+    if (!os.length) continue;
+    delta.set(m, os.reduce((a, o) => (Math.hypot(o[0], o[1]) > Math.hypot(a[0], a[1]) ? o : a)));
   }
   // Manual positions stay tidy even after the family changes (new people shift the automatic layout):
-  // a moved person stays below their parents and above their children, and never sits on top of anyone.
-  const moved = Object.keys(offsets).filter((id) => pos.has(id) && !dragging.has(id));
-  // the tree's own area: nobody is left far outside it (a long drag, or a position saved before the family
-  // changed, is pulled back to the edge), never above the oldest generation or far below the youngest
+  //  - within the tree's own area (a long drag, or a position saved before the family changed, is pulled back)
+  //  - up and down only within the block's own generation band, so generations always read in order
+  //  - never on top of anyone, and never dropped onto the line between two partners
+  // Blocks being dragged right now follow the pointer exactly; they are tidied when dropped.
   const bx = [...basePos.values()].map((b) => b.x), byv = [...basePos.values()].map((b) => b.y);
   const minX = Math.min(...bx) - 2 * W, maxX = Math.max(...bx) + 2 * W;
   const minY = Math.min(...byv), maxY = Math.max(...byv) + H + 40;
-  // up and down only within their own generation's band, so generations always read in order
-  const band = Math.round(H * 0.55);
-  for (const id of moved) {
-    const p = pos.get(id)!, b = basePos.get(id)!;
-    p.x = Math.min(Math.max(p.x, minX), maxX);
-    p.y = Math.min(Math.max(p.y, Math.max(minY, b.y - band)), Math.min(maxY, b.y + band));
+  const band = Math.round(H * 0.4);
+  const movedBlocks = [...delta.keys()];
+  const isDragging = (m: string[]) => m.some((id) => dragging.has(id));
+  const shift = (m: string[], dx: number, dy: number) => { for (const id of m) { const p = pos.get(id)!; p.x += dx; p.y += dy; } };
+  for (const m of movedBlocks) {
+    let [dx, dy] = delta.get(m)!;
+    if (!isDragging(m)) {
+      const xs = m.map((id) => basePos.get(id)!.x), y0 = basePos.get(m[0])!.y;
+      dx = Math.min(Math.max(dx, minX - Math.min(...xs)), maxX - Math.max(...xs));
+      dy = Math.min(Math.max(dy, Math.max(minY - y0, -band)), Math.min(maxY - y0, band));
+    }
+    shift(m, dx, dy);
   }
-  for (const id of moved) {
-    const p = pos.get(id)!;
-    const above = g.parentsOf(id).map((x) => pos.get(x.id)).filter((x): x is LayoutNode => !!x);
-    const below = g.childrenOf(id).map((x) => pos.get(x.id)).filter((x): x is LayoutNode => !!x);
-    const lo = above.length ? Math.max(...above.map((q) => q.y)) + H + 20 : -Infinity;
-    const hi = below.length ? Math.min(...below.map((q) => q.y)) - H - 20 : Infinity;
-    if (lo <= hi) p.y = Math.min(Math.max(p.y, lo), hi);
-  }
-  const clash = (a: { x: number; y: number }, b: LayoutNode) => Math.abs(a.x - b.x) < W + sep && Math.abs(a.y - b.y) < H + 4;
-  const settled = [...pos.values()].filter((p) => !moved.includes(p.id));
-  for (const id of moved) {
-    const p = pos.get(id)!;
-    if (settled.some((q) => clash(p, q))) {
-      // nearest free spot along the same row
-      for (let k = 1; k < 400; k++) {
-        const x = [p.x + k * 6, p.x - k * 6].find((cxv) => !settled.some((q) => clash({ x: cxv, y: p.y }, q)));
-        if (x !== undefined) { p.x = x; break; }
+  const settledBlocks: string[][] = blocks.filter((m) => !delta.has(m) || isDragging(m));
+  const blockSpan = (m: string[]) => { const xs = m.map((id) => pos.get(id)!.x); return { l: Math.min(...xs), r: Math.max(...xs), y: pos.get(m[0])!.y }; };
+  // couple points (where a couple's line to their children starts) and child points, to keep them out of line
+  const dotsOf = (m: string[], dx = 0) => m.slice(1).map((id, i) => (pos.get(m[i])!.x + pos.get(id)!.x) / 2 + W / 2 + dx);
+  const childrenBelow = (m: string[]) => new Set(m.flatMap((id) => g.childrenOf(id).map((c) => c.id)));
+  // reserved channels of links that skip a generation are occupied too
+  const channels = [...wayX.entries()].map(([id, x]) => ({ x, y: TOP + rowY[rank[groupOf.get(id)!]] }));
+  const blockFree = (m: string[], dx: number) => {
+    const a = blockSpan(m), mine = childrenBelow(m);
+    if (channels.some((c) => Math.abs(c.y - a.y) < H && c.x > a.l + dx - sep && c.x < a.r + dx + W + sep)) return false;
+    return settledBlocks.every((o) => {
+      const b = blockSpan(o);
+      if (Math.abs(a.y - b.y) < H + 4) {
+        // the whole block, couple line included, must clear the other block (and its couple line)
+        if (!(a.r + dx + W + sep <= b.l || b.r + W + sep <= a.l + dx)) return false;
+        return true;
+      }
+      // one row apart: this couple's line must not drop straight onto someone else's child, and this block's
+      // people must not sit straight under another couple's point, or two lines would run on top of each other
+      if (b.y > a.y && b.y - a.y < 2 * (H + 4)) {
+        const xs = o.filter((id) => !mine.has(id)).map((id) => pos.get(id)!.x + W / 2);
+        if (dotsOf(m, dx).some((d) => xs.some((x) => Math.abs(x - d) < CLEAR))) return false;
+      }
+      if (b.y < a.y && a.y - b.y < 2 * (H + 4)) {
+        const theirKids = childrenBelow(o);
+        const ds = dotsOf(o);
+        if (m.filter((id) => !theirKids.has(id)).some((id) => ds.some((d) => Math.abs(pos.get(id)!.x + W / 2 + dx - d) < CLEAR))) return false;
+      }
+      return true;
+    });
+  };
+  for (const m of movedBlocks) {
+    if (isDragging(m)) continue;
+    if (!blockFree(m, 0)) {
+      for (let k = 1; k < 600; k++) {
+        const dx = [k * 6, -k * 6].find((d) => blockFree(m, d));
+        if (dx !== undefined) { shift(m, dx, 0); break; }
       }
     }
-    settled.push(p);
+    settledBlocks.push(m);
   }
   const centreX = (id: string) => (isWaypoint.has(id) ? wayX.get(id)! : pos.get(id)!.x + W / 2);
   const rowTop = (id: string) => TOP + rowY[rank[groupOf.get(id)!]];
@@ -519,10 +567,35 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
     return uid;
   };
   for (const [k, pr] of pairs) ensureUnion(k, [pr.a, pr.b], pr);
-  const busOf = new Map(buses.map((b) => [b.f.key, b]));
+  for (const f of fams.values()) if (!f.key.startsWith('w:')) ensureUnion(f.key, f.parents);
+  // plan the tracks again from where everyone is now (after any moves), so each family's line is as short
+  // as it can be and families still never share a track
+  const uxNow = (f: Fam) => (f.key.startsWith('w:') ? wayX.get(f.parents[0])! : dotAt.get('u:' + f.key)![0]);
+  const live = buses.map((b) => {
+    const xs = [uxNow(b.f), ...b.f.children.map(centreX)];
+    return { ...b, lo: Math.min(...xs), hi: Math.max(...xs), lane: 0 };
+  });
+  const lanesNow = stackLanes(live, uxNow, centreX);
+  const busOf = new Map(live.map((b) => [b.f.key, b]));
   // the family's track, unless someone was dragged so far that it no longer lies between them
+  // Where moves squeezed a gap (parents nudged down, children nudged up), the tracks of that gap share the
+  // space that is left evenly, so families still keep separate tracks.
+  const topOf = (c: string) => (isWaypoint.has(c) ? rowTop(c) : pos.get(c)!.y + 3);
+  const fromOf = (f: Fam) => (f.key.startsWith('w:') ? rowTop(f.parents[0]) + H : dotAt.get('u:' + f.key)![1]);
+  const squeeze = new Map<number, { lo: number; hi: number } | null>();
+  for (let r = 0; r <= maxRank; r++) {
+    const bs = live.filter((b) => b.gapRow === r);
+    if (!bs.length) continue;
+    const fits = bs.every((b) => { const y = busYIn(b, lanesNow); return y > fromOf(b.f) + 4 && y < Math.min(...b.f.children.map(topOf)) - 4; });
+    if (fits) { squeeze.set(r, null); continue; }
+    squeeze.set(r, { lo: Math.max(...bs.map((b) => fromOf(b.f))) + 6, hi: Math.min(...bs.flatMap((b) => b.f.children.map(topOf))) - 6 });
+  }
   const busYOf = (f: Fam, fromY: number, toY: number) => {
-    const b = busOf.get(f.key), y = b ? busY(b) : NaN;
+    const b = busOf.get(f.key);
+    if (!b) return (fromY + toY) / 2;
+    const sq = squeeze.get(b.gapRow);
+    if (sq && sq.hi > sq.lo) return sq.lo + ((b.lane + 0.5) * (sq.hi - sq.lo)) / lanesNow[b.gapRow];
+    const y = busYIn(b, lanesNow);
     return y > fromY + 4 && y < toY - 4 ? y : (fromY + toY) / 2;
   };
   for (const f of fams.values()) {
