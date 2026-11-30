@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow, useNodesInitialized, BaseEdge,
-  type Node, type Edge, type NodeProps, type EdgeProps,
+  ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow, useNodesInitialized, BaseEdge, SelectionMode,
+  type Node, type Edge, type NodeProps, type EdgeProps, type NodeChangeset,
 } from '@xyflow/react';
 import { ChevronDown, ChevronUp, Maximize2, Users, GitBranch, Network, LayoutGrid, Rows3, Plus, LogIn, Move, RotateCcw, Check } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -12,7 +12,7 @@ import { lifespan, shortName } from '../lib/graph';
 import { Avatar, Confirm, genColor, PersonPicker } from './ui';
 import { CompactView } from './CompactView';
 
-type PersonData = { id: string; size: number; rel?: string; isYou: boolean; selected: boolean; linked: boolean; gen: number; hasKids: boolean; collapsed: boolean; dim: boolean; mini: boolean; movable: boolean; onToggle: (id: string) => void };
+type PersonData = { id: string; size: number; rel?: string; isYou: boolean; selected: boolean; linked: boolean; picked: boolean; gen: number; hasKids: boolean; collapsed: boolean; dim: boolean; mini: boolean; movable: boolean; onToggle: (id: string) => void };
 type PersonNodeT = Node<PersonData, 'person'>;
 
 // Tree nodes show the person's photo (initials when there is no photo) with their first name below.
@@ -27,7 +27,7 @@ const PersonNode = memo(function PersonNode({ data }: NodeProps<PersonNodeT>) {
   return (
     <div className={`relative flex flex-col items-center w-full h-full transition-opacity ${data.dim ? 'opacity-35' : ''} ${data.movable ? 'cursor-grab active:cursor-grabbing' : ''}`} title={label} aria-label={label} role="button">
       <Handle type="target" position={Position.Top} />
-      <div className={`relative rounded-full mt-[3px] transition-[transform,box-shadow] hover:scale-105 ${data.selected || data.linked ? 'node-glow' : ''} ${data.selected ? 'node-glow-strong' : ''} ${p._pending ? 'outline-2 outline-dashed outline-warn outline-offset-4' : ''}`}>
+      <div className={`relative rounded-full mt-[3px] transition-[transform,box-shadow] hover:scale-105 ${data.selected || data.linked ? 'node-glow' : ''} ${data.selected ? 'node-glow-strong' : ''} ${data.picked ? 'node-picked' : ''} ${p._pending ? 'outline-2 outline-dashed outline-warn outline-offset-4' : ''}`}>
         <Avatar person={p} size={data.size} ring={ring} />
         {data.hasKids && !data.mini && (
           <button
@@ -93,6 +93,8 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   const [arrange, setArrange] = useState(false);
   const [live, setLive] = useState<Offsets | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  // people picked for moving together (box-select on a computer, or Ctrl/Shift-click)
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 640px)').matches);
   const rf = useReactFlow();
@@ -121,6 +123,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   const saved = treeData?.settings.positions;
   const offsets: Offsets = useMemo(() => (layoutMode === 'family' && !mini ? live ?? saved ?? {} : {}), [layoutMode, mini, live, saved]);
   const movable = isAdmin && arrange && layoutMode === 'family' && !mini;
+  useEffect(() => { if (!movable) setPicked(new Set()); }, [movable]);
 
   const { nodes, edges } = useMemo(() => {
     if (!base) return { nodes: [], edges: [] };
@@ -143,9 +146,9 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
     if (sel) linked.delete(sel);
     const nodes: Node[] = lay.nodes.map((n) => n.kind === 'person'
       ? {
-        id: n.id, type: 'person', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: movable,
+        id: n.id, type: 'person', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: movable, selected: movable && picked.has(n.id), selectable: movable,
         data: {
-          id: n.id, size: n.w - 6, gen: gens.get(n.id) ?? 0, isYou: n.id === perspective, selected: n.id === selectedId, linked: linked.has(n.id), movable,
+          id: n.id, size: n.w - 6, gen: gens.get(n.id) ?? 0, isYou: n.id === perspective, selected: n.id === selectedId, linked: linked.has(n.id), picked: movable && picked.has(n.id), movable,
           rel: perspective ? (n.id === perspective ? 'You' : engine.describe(perspective, n.id).display) : undefined,
           hasKids: graph.childrenOf(n.id).length > 0 && layoutMode !== 'ancestors', collapsed: collapsed.has(n.id),
           dim: hl.size > 0 && !hl.has(n.id), mini, onToggle: toggle,
@@ -172,12 +175,39 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
       } as Edge;
     });
     return { nodes, edges };
-  }, [base, offsets, graph, engine, perspective, selectedId, highlight, gens, mini, toggle, movable, collapsed, layoutMode]);
+  }, [base, offsets, graph, engine, perspective, selectedId, highlight, gens, mini, toggle, movable, picked, collapsed, layoutMode]);
 
   // dragging: work out the offset from the automatic position, redraw live, save when dropped
   const offsetFor = (id: string, x: number, y: number): [number, number] | null => {
     const b = base?.basePos.get(id);
     return b ? [Math.round(x - b.x), Math.round(y - b.y)] : null;
+  };
+  // one or many people dragged: redraw live while moving, save when dropped
+  const dragMany = (moved: Node[]) => {
+    const next: Offsets = { ...(live ?? saved ?? {}) };
+    for (const n of moved) { if (n.type !== 'person') continue; const o = offsetFor(n.id, n.position.x, n.position.y); if (o) next[n.id] = o; }
+    setLive(next);
+  };
+  const dropMany = (moved: Node[]) => {
+    const next: Offsets = { ...(saved ?? {}) };
+    for (const n of moved) {
+      if (n.type !== 'person') continue;
+      const o = offsetFor(n.id, n.position.x, n.position.y);
+      if (!o) continue;
+      if (Math.abs(o[0]) < 2 && Math.abs(o[1]) < 2) delete next[n.id]; else next[n.id] = o;
+    }
+    savePositions(next);
+  };
+  // selection is kept here (the tree's nodes are controlled), so a box-selected group stays selected
+  const onNodesChange = (changes: NodeChangeset) => {
+    if (!movable) return;
+    const sel = changes.getByType('select');
+    if (!sel.length) return;
+    setPicked((prev) => {
+      const n = new Set(prev);
+      for (const c of sel) { if (!c.id.startsWith('u:')) { if (c.selected) n.add(c.id); else n.delete(c.id); } }
+      return n;
+    });
   };
   const savePositions = async (next: Offsets) => {
     setLive(next);
@@ -224,8 +254,11 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
             </button>
           )}
           {movable && (
-            <div className="glass chip h-9 pl-3 pr-1 text-[12px] text-ink gap-1.5">
-              <Move size={13} className="text-accent" /> Drag anyone to move them
+            <div className="glass chip h-9 pl-3 pr-1 text-[12px] text-ink gap-1.5 whitespace-nowrap">
+              <Move size={13} className="text-accent" />
+              {picked.size > 1 ? <span><b>{picked.size}</b> selected · drag to move together</span>
+                : isMobile ? 'Drag anyone to move them' : 'Drag to move · drag empty space to select a group'}
+              {picked.size > 0 && <button className="h-7 px-2 rounded-full hover:bg-surface-2 text-muted hover:text-ink" onClick={() => setPicked(new Set())}>Clear</button>}
               {hasManual && <button className="h-7 px-2 rounded-full hover:bg-surface-2 inline-flex items-center gap-1 text-muted hover:text-ink" onClick={() => setConfirmReset(true)}><RotateCcw size={12} /> Reset</button>}
               <button className="h-7 px-2.5 rounded-full bg-accent text-accent-ink inline-flex items-center gap-1" onClick={() => setArrange(false)}><Check size={12} /> Done</button>
             </div>
@@ -282,16 +315,18 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
         ) : (
           <ReactFlow
             nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
-            onNodeClick={(_, n) => n.type === 'person' && onSelect(n.id)}
-            nodesDraggable={movable} nodesConnectable={false} elementsSelectable={false} nodeDragThreshold={4}
-            onNodeDrag={(_, n) => { const o = offsetFor(n.id, n.position.x, n.position.y); if (o) setLive({ ...(live ?? saved ?? {}), [n.id]: o }); }}
-            onNodeDragStop={(_, n) => {
-              const o = offsetFor(n.id, n.position.x, n.position.y);
-              if (!o) return;
-              const next = { ...(saved ?? {}), [n.id]: o };
-              if (Math.abs(o[0]) < 2 && Math.abs(o[1]) < 2) delete next[n.id];
-              savePositions(next);
-            }}
+            onNodeClick={(_, n) => !movable && n.type === 'person' && onSelect(n.id)}
+            nodesDraggable={movable} nodesConnectable={false} elementsSelectable={movable} nodeDragThreshold={4}
+            onNodesChange={onNodesChange}
+            // move mode on a computer: dragging on empty space draws a selection box (pan with the scroll wheel,
+            // or by dragging with the right/middle button); Ctrl/Shift-click adds or removes people
+            selectionOnDrag={movable && !isMobile} panOnDrag={movable && !isMobile ? [1, 2] : true}
+            selectionMode={SelectionMode.Partial} multiSelectionKeyCode={['Meta', 'Control', 'Shift']}
+            onPaneClick={() => movable && setPicked(new Set())}
+            onNodeDrag={(_, _n, many) => dragMany(many)}
+            onNodeDragStop={(_, _n, many) => dropMany(many)}
+            onSelectionDrag={(_, many) => dragMany(many)}
+            onSelectionDragStop={(_, many) => dropMany(many)}
             minZoom={0.08} maxZoom={2.2}
             panOnScroll={!isMobile} zoomOnPinch preventScrolling proOptions={{ hideAttribution: true }}
             onlyRenderVisibleElements={nodes.length > 300}

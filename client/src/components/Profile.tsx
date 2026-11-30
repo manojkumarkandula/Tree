@@ -16,7 +16,7 @@ export function RelationBadge({ personId, large }: { personId: string; large?: b
   const r = engine.describe(perspective, personId);
   return (
     <span className={`chip ${r.kind === 'none' ? 'bg-surface-2 text-muted' : 'bg-accent-soft text-accent'} ${large ? 'text-sm px-3 py-1.5' : ''}`}>
-      {r.kind === 'none' ? 'Not connected' : r.telugu ? (r.teluguNote ? `${r.telugu} (${r.teluguNote})` : `${r.telugu} (your ${r.english})`) : `Your ${r.label.toLowerCase()}`}
+      {r.kind === 'none' ? 'Not connected' : r.telugu ? (r.teluguNote ? `${r.telugu} (${r.teluguNote})` : r.teluguGeneral ? r.telugu : `${r.telugu} (your ${r.english})`) : `Your ${r.label.toLowerCase()}`}
       {large && <span className="font-normal opacity-70 hidden sm:inline">· as seen by {graph.get(perspective)?.first_name}</span>}
     </span>
   );

@@ -93,11 +93,11 @@ describe('ages, gender and options', () => {
     expect(en.telugu).toBeUndefined();
     expect(en.display).toBe('Paternal uncle');
   });
-  it('names relatives without an exact word by generation, gender and age, marked as by relation', () => {
+  it('names relatives without an exact word by generation, gender and age, with no note for elder words', () => {
     const r = k.describe('james', 'karen'); // father's brother's ex-wife: one generation up, through a marriage
     expect(r.telugu).toBe('Pinni');
-    expect(r.teluguNote).toBe('not by blood, but by relation');
-    expect(r.display).toBe('Pinni (not by blood, but by relation)');
+    expect(r.teluguNote).toBeUndefined();
+    expect(r.display).toBe('Pinni');
   });
   it('a far in-law of the next generation is still Kuthuru, not a long path', () => {
     const k5 = build({

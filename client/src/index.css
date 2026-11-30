@@ -116,6 +116,9 @@ select.input { @apply pr-8; }
 .node-glow { box-shadow: 0 0 0 2px var(--accent), 0 0 14px 2px color-mix(in srgb, var(--accent) 70%, transparent); }
 .node-glow-strong { box-shadow: 0 0 0 3px var(--accent), 0 0 22px 6px color-mix(in srgb, var(--accent) 75%, transparent); }
 .union-glow { box-shadow: 0 0 8px 2px var(--accent); }
+.node-picked { outline: 2px dashed var(--accent); outline-offset: 4px; }
+.react-flow__selection { background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px dashed var(--accent); border-radius: 8px; }
+.react-flow__nodesselection-rect { background: color-mix(in srgb, var(--accent) 8%, transparent); border: 1px dashed var(--accent); border-radius: 10px; cursor: grab; }
 @media (prefers-reduced-motion: reduce) { .react-flow__edge.glow .react-flow__edge-path { animation: none; } }
 .react-flow__handle { opacity: 0; pointer-events: none; min-width: 1px; min-height: 1px; border: 0; }
 .react-flow__node { cursor: pointer; }

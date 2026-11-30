@@ -66,9 +66,15 @@ export interface TeluguTerm {
   term: string;
   /** exact path in English ("father's younger brother") */
   english: string;
-  /** set when the word is the generation-and-age word for a distant relative rather than an exact kinship term */
+  /** true when the word is the generation-and-age word for a distant relative rather than an exact kinship term */
+  general?: boolean;
+  /** only for a close-family word used for someone who is not that by blood ("Kuthuru" for a far in-law) */
   note?: string;
 }
+
+// Words that name one's own close family. Used for a far relative by marriage they need the note, because
+// she is technically not one's daughter even though Telugu custom calls her that.
+const CLOSE = new Set(['Koduku', 'Kuthuru', 'Anna', 'Thammudu', 'Akka', 'Chelli', 'Manavadu', 'Manavaralu', 'Muni manavadu', 'Muni manavaralu']);
 
 /**
  * Telugu word for how `target` (end of path) relates to ego (start). Exact kinship terms where they exist;
@@ -116,7 +122,8 @@ function generalTerm(g: FamilyGraph, path: PathStep[]): TeluguTerm | null {
   else if (gen === -2) term = pick('Manavadu', 'Manavaralu');
   else term = pick('Muni manavadu', 'Muni manavaralu');
   const english = path.slice(1).map((s) => s.rel || STEP_WORD[s.edge]).join("'s ");
-  return { term, english, note: blood ? 'distant blood relative' : 'not by blood, but by relation' };
+  const close = term.split(' / ').some((w) => CLOSE.has(w));
+  return { term, english, general: true, note: !blood && close ? 'not by blood, but by relation' : undefined };
 }
 
 function exactTerm(g: FamilyGraph, path: PathStep[]): TeluguTerm | null {
