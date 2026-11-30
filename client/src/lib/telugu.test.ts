@@ -93,10 +93,28 @@ describe('ages, gender and options', () => {
     expect(en.telugu).toBeUndefined();
     expect(en.display).toBe('Paternal uncle');
   });
-  it('falls back to English when there is no Telugu word', () => {
-    const r = k.describe('james', 'karen');
-    expect(r.telugu).toBeUndefined();
-    expect(r.display).toBe(r.label);
+  it('names relatives without an exact word by generation, gender and age, marked as by relation', () => {
+    const r = k.describe('james', 'karen'); // father's brother's ex-wife: one generation up, through a marriage
+    expect(r.telugu).toBe('Pinni');
+    expect(r.teluguNote).toBe('not by blood, but by relation');
+    expect(r.display).toBe('Pinni (not by blood, but by relation)');
+  });
+  it('a far in-law of the next generation is still Kuthuru, not a long path', () => {
+    const k5 = build({
+      people: [
+        { key: 'me', first: 'Me', last: 'Q', gender: 'male', birth: '1960' }, { key: 'sis', first: 'Sis', last: 'Q', gender: 'female', birth: '1962' },
+        { key: 'pa', first: 'Pa', last: 'Q', gender: 'male', birth: '1930' }, { key: 'sh', first: 'Sh', last: 'R', gender: 'male', birth: '1958' },
+        { key: 'shf', first: 'Shf', last: 'R', gender: 'male', birth: '1930' }, { key: 'aunt', first: 'Aunt', last: 'R', gender: 'female', birth: '1935' },
+        { key: 'gp', first: 'Gp', last: 'R', gender: 'male', birth: '1900' }, { key: 'cous', first: 'Cous', last: 'S', gender: 'male', birth: '1965' },
+        { key: 'cw', first: 'Cw', last: 'S', gender: 'female', birth: '1967' }, { key: 'girl', first: 'Girl', last: 'S', gender: 'female', birth: '1995' },
+      ],
+      parents: [['pa', 'me'], ['pa', 'sis'], ['shf', 'sh'], ['gp', 'shf'], ['gp', 'aunt'], ['aunt', 'cous'], ['cw', 'girl']],
+      unions: [['sis', 'sh', 'married'], ['cous', 'cw', 'married']],
+    });
+    // sister's husband's father's sister's son's wife's daughter
+    const r = k5.describe('me', 'girl');
+    expect(r.display).toBe('Kuthuru (not by blood, but by relation)');
+    expect(r.english).toContain('sister');
   });
 });
 
@@ -115,4 +133,16 @@ describe('child number decides elder/younger when birth dates are missing', () =
   it('a brother chosen as the elder is Anna', () => expect(fam(2, 1).describe('a', 'b').telugu).toBe('Anna'));
   it('a 1st child is eldest even when the other is unnumbered', () => expect(fam(null, 1).describe('kid', 'b').telugu).toBe('Peddananna'));
   it('unknown order still shows both words', () => expect(fam(null, 2).describe('kid', 'b').telugu).toBe('Peddananna / Babai'));
+});
+
+describe('every relative gets a Telugu word', () => {
+  it('no connected pair in the demo family falls back to a long English path', () => {
+    const missing: string[] = [];
+    for (const a of people as any[]) for (const b of people as any[]) {
+      if (a.key === b.key) continue;
+      const r = k.describe(a.key, b.key);
+      if (r.kind !== 'none' && !r.telugu) missing.push(`${a.key}→${b.key}: ${r.label}`);
+    }
+    expect(missing).toEqual([]);
+  });
 });

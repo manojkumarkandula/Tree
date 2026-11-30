@@ -90,6 +90,16 @@ test('wrong password is rejected with a generic message', async () => {
   assert.equal(r.body.error, 'invalid_credentials');
 });
 
+test('admins can save tree positions; others cannot', async () => {
+  const p = (await admin.post('/persons', P('Moved'))).body.person;
+  const ok = await admin.put('/settings', { positions: { [p.id]: [120, -40] } });
+  assert.equal(ok.status, 200);
+  assert.deepEqual((await admin.get('/tree')).body.settings.positions[p.id], [120, -40]);
+  assert.equal((await admin.put('/settings', { positions: { 'not-an-id': [1, 2] } })).status, 400);
+  const anon = new Client();
+  assert.ok([401, 403].includes((await anon.put('/settings', { positions: {} })).status));
+});
+
 test('child number (birth order) is saved, updated and validated', async () => {
   const p = (await admin.post('/persons', P('Second', { birth_order: 2 }))).body.person;
   assert.equal(p.birth_order, 2);

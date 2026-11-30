@@ -48,21 +48,29 @@ export function visiblePeople(g: FamilyGraph, mode: ViewMode, focus: string | nu
 //     which keeps siblings next to each other.
 //  3. Horizontal positions are solved row by row (isotonic regression): children are centred under
 //     their parents and couples over their children, with even minimum spacing and no overlap.
-//  4. Each family's links run on their own horizontal track ("lane"), so lines from different
-//     families never lie on top of each other. Corners are rounded.
+//  4. Each family's links run on their own horizontal track ("lane"). Tracks are stacked so that no
+//     family's drop line has to pass through another family's track; lines never lie on top of each other.
+//  5. A child more than one row below their parents (e.g. menarikam) gets a reserved channel through the
+//     rows in between, so no line passes through a person.
+//  6. Where two families' lines must cross (some cousin marriages make that unavoidable), the horizontal
+//     line bridges over the other with a small hop. Corners are rounded.
+//  layout.stress.test.ts checks all of this on hundreds of random families.
 // ---------------------------------------------------------------------------------------------
 type Pt = [number, number];
 interface Fam { key: string; parents: string[]; children: string[]; group: number }
 interface Bus { f: Fam; gapRow: number; lo: number; hi: number; lane: number }
 
-export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: number; nodeH: number; compact?: boolean }) {
+/** Manual adjustments an administrator made by dragging: person id → [dx, dy] from the automatic position. */
+export type Offsets = Record<string, [number, number]>;
+
+export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: number; nodeH: number; compact?: boolean; offsets?: Offsets }) {
   const W = opts.nodeW, H = opts.nodeH;
   const U = 10;                                 // union dot size
   const gap = Math.round(W * 0.5);              // between partners
   const sep = Math.round(W * 0.42);             // between neighbouring blocks
   const R = (W - 6) / 2;                        // avatar radius (avatar is W-6 wide, 3px from the top)
   const avatarCy = 3 + R;
-  const LANE = 10;
+  const LANE = 12;
   const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const byBirth = (x: string, y: string) => g.compareAge(x, y) || (g.get(x)?.birth_date ?? '9999').localeCompare(g.get(y)?.birth_date ?? '9999');
 
@@ -114,8 +122,11 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
     groups.push(order);
     for (const x of order) groupOf.set(x, groups.length - 1);
   }
-  const width = (gi: number) => groups[gi].length * W + (groups[gi].length - 1) * gap;
+  const WAY = 12;                               // width reserved for a waypoint (a long link's channel)
+  const isWaypoint = new Set<string>();
+  const width = (gi: number) => (isWaypoint.has(groups[gi][0]) ? WAY : groups[gi].length * W + (groups[gi].length - 1) * gap);
   const memberOff = (id: string) => {
+    if (isWaypoint.has(id)) return 0;
     const gi = groupOf.get(id)!, j = groups[gi].indexOf(id);
     return j * (W + gap) + W / 2 - width(gi) / 2;
   };
@@ -134,7 +145,7 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   const unionOff = (f: Fam) => f.parents.reduce((s, p) => s + memberOff(p), 0) / f.parents.length;
 
   // 3. generation rows (longest path from the oldest generation)
-  const N = groups.length;
+  let N = groups.length;
   const kids = Array.from({ length: N }, () => new Set<number>());
   const pars = Array.from({ length: N }, () => new Set<number>());
   for (const f of fams.values()) for (const c of f.children) {
@@ -166,6 +177,36 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   const minRank = Math.min(0, ...rank);
   for (let i = 0; i < N; i++) rank[i] -= minRank;
   const maxRank = Math.max(0, ...rank);
+
+  // 3b. Long links: a child more than one row below their parents (e.g. an uncle who married his niece) gets
+  // invisible waypoints in the rows between. They take part in ordering and spacing like a narrow person,
+  // so the line runs down its own reserved channel instead of through other people.
+  for (const f of [...fams.values()]) {
+    f.children = f.children.map((c) => {
+      const top = rank[f.group], bottom = rank[groupOf.get(c)!];
+      if (bottom <= top + 1) return c;
+      let prev = '', first = '';
+      for (let r = top + 1; r < bottom; r++) {
+        const id = `d:${f.key}>${c}@${r}`;
+        isWaypoint.add(id);
+        groups.push([id]); groupOf.set(id, groups.length - 1); rank.push(r);
+        kids.push(new Set()); pars.push(new Set());
+        const gi = groups.length - 1;
+        if (prev) {
+          const df: Fam = { key: 'w:' + prev, parents: [prev], children: [id], group: groupOf.get(prev)! };
+          fams.set(df.key, df); famOfChild.set(id, df);
+          kids[df.group].add(gi); pars[gi].add(df.group);
+        } else { first = id; famOfChild.set(id, f); kids[f.group].add(gi); pars[gi].add(f.group); }
+        prev = id;
+      }
+      const lf: Fam = { key: 'w:' + prev, parents: [prev], children: [c], group: groupOf.get(prev)! };
+      fams.set(lf.key, lf); famOfChild.set(c, lf);
+      const cg = groupOf.get(c)!;
+      kids[lf.group].add(cg); pars[cg].add(lf.group);
+      return first;
+    });
+  }
+  N = groups.length;
   const rows: number[][] = Array.from({ length: maxRank + 1 }, () => []);
 
   const famsOfGroup = Array.from({ length: N }, () => [] as Fam[]);
@@ -220,8 +261,17 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   };
   const totalCrossings = () => { let n = 0; for (let r = 0; r < maxRank; r++) n += crossIn(r); return n; };
   const areSiblings = (a: number, b: number) => { const fb = parentFams(b); return parentFams(a).some((f) => fb.includes(f)); };
-  let best = rows.map((r) => [...r]), bestCrossings = totalCrossings();
-  for (let it = 0; it < 12 && bestCrossings > 0; it++) {
+  // couples where both partners have parents: start with each partner on the side of their own family
+  for (const row of rows) for (const gi of row) {
+    const m = groups[gi];
+    if (m.length !== 2) continue;
+    const [fa, fb] = m.map((x) => famOfChild.get(x));
+    if (fa && fb && fa.group !== gi && fb.group !== gi && unionX(fa) > unionX(fb)) m.reverse();
+  }
+  // Moves: swap neighbouring blocks, or flip a couple / remarriage chain end-to-end, whenever it removes crossings.
+  const snapshot = () => ({ rows: rows.map((r) => [...r]), groups: groups.map((m) => [...m]) });
+  let best = snapshot(), bestCrossings = totalCrossings();
+  for (let it = 0; it < 16 && bestCrossings > 0; it++) {
     for (let r = 0; r <= maxRank; r++) {
       const row = rows[r];
       for (let i = 0; i + 1 < row.length; i++) {
@@ -233,19 +283,36 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
         if (after < before || (after === before && it % 2 === 1)) continue;
         [row[i], row[i + 1]] = [row[i + 1], row[i]]; pack(row);
       }
+      // sifting: try each block at every position in its row (siblings keep their birth order)
+      for (const gi of [...row]) {
+        const sibs = row.filter((x) => x !== gi && areSiblings(gi, x));
+        const from = row.indexOf(gi);
+        row.splice(from, 1);
+        let bestAt = from, bestC = Infinity;
+        for (let p = 0; p <= row.length; p++) {
+          const ok = sibs.every((s) => (row.indexOf(s) < p) === (row.indexOf(s) < from));
+          if (!ok) continue;
+          row.splice(p, 0, gi); pack(row);
+          const c = crossIn(r - 1) + crossIn(r);
+          if (c < bestC || (c === bestC && p === from)) { bestC = c; bestAt = p; }
+          row.splice(p, 1);
+        }
+        row.splice(bestAt, 0, gi); pack(row);
+      }
+      for (const gi of row) {
+        if (groups[gi].length < 2) continue;
+        const before = crossIn(r - 1) + crossIn(r);
+        groups[gi].reverse();
+        const afterFlip = crossIn(r - 1) + crossIn(r);
+        if (afterFlip < before || (afterFlip === before && it % 2 === 1)) continue;
+        groups[gi].reverse();
+      }
     }
     const c = totalCrossings();
-    if (c < bestCrossings) { bestCrossings = c; best = rows.map((r) => [...r]); }
+    if (c < bestCrossings) { bestCrossings = c; best = snapshot(); }
   }
-  best.forEach((r, i) => { rows[i] = r; pack(r); });
-
-  // couples where both partners have parents: put each partner on the side of their own family
-  for (const row of rows) for (const gi of row) {
-    const m = groups[gi];
-    if (m.length !== 2) continue;
-    const [fa, fb] = m.map((x) => famOfChild.get(x));
-    if (fa && fb && fa.group !== gi && fb.group !== gi && unionX(fa) > unionX(fb)) m.reverse();
-  }
+  best.rows.forEach((r, i) => { rows[i] = r; pack(r); });
+  best.groups.forEach((m, i) => { groups[i].splice(0, m.length, ...m); });
 
   // 5. x positions: closest to the desired centre while keeping order and even spacing
   const placeRow = (row: number[], desired: (gi: number) => [number, number] | null) => {
@@ -302,16 +369,38 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
     const xs = [unionX(f), ...f.children.map(childX)];
     buses.push({ f, gapRow: Math.min(...childRows) - 1, lo: Math.min(...xs), hi: Math.max(...xs), lane: 0 });
   }
+  // Stacking rule: a family's drop from its couple must not pass through a track below… so if X's couple
+  // sits over Y's span, or one of Y's children sits under X's span, X's track goes above Y's.
   const lanesPerGap = new Array<number>(maxRank + 1).fill(1);
+  const CLEAR = 14;
   for (let r = 0; r <= maxRank; r++) {
     const bs = buses.filter((b) => b.gapRow === r).sort((a, b) => a.lo - b.lo || a.hi - b.hi);
-    const ends: number[] = [];
-    for (const b of bs) {
-      let lane = ends.findIndex((e) => e + 14 < b.lo);
-      if (lane < 0) { lane = ends.length; ends.push(b.hi); } else ends[lane] = b.hi;
-      b.lane = lane;
+    const near = (a: Bus, b: Bus) => a.lo <= b.hi + CLEAR && b.lo <= a.hi + CLEAR;
+    const inSpan = (x: number, b: Bus) => x >= b.lo - 2 && x <= b.hi + 2;
+    // weight: breaking the rule normally costs one crossing; when X's drop is in line with one of Y's
+    // child lines it would make the two lines run on top of each other, which must never happen
+    const mustBeAbove = new Map<Bus, Map<Bus, number>>(bs.map((b) => [b, new Map<Bus, number>()]));
+    for (const x of bs) for (const y of bs) {
+      if (x === y || !near(x, y)) continue;
+      const ux = unionX(x.f);
+      const inLine = y.f.children.some((c) => Math.abs(childX(c) - ux) < CLEAR);
+      if (inLine) mustBeAbove.get(y)!.set(x, 1000);
+      else if (inSpan(ux, y) || y.f.children.some((c) => inSpan(childX(c), x))) mustBeAbove.get(y)!.set(x, 1);
     }
-    lanesPerGap[r] = Math.max(1, ends.length);
+    const done = new Set<Bus>();
+    const assigned: Bus[] = [];
+    while (done.size < bs.length) {
+      const left = bs.filter((b) => !done.has(b));
+      const pending = (b: Bus) => [...mustBeAbove.get(b)!].reduce((s, [x, w]) => s + (done.has(x) ? 0 : w), 0);
+      // next: a family with nothing left that must go above it (if the rule is circular, the least-blocked one)
+      const next = left.reduce((best, b) => (pending(b) < pending(best) ? b : best), left[0]);
+      const floor = Math.max(-1, ...[...mustBeAbove.get(next)!.keys()].filter((x) => done.has(x)).map((x) => x.lane)) + 1;
+      let lane = floor;
+      while (assigned.some((a) => a.lane === lane && near(a, next))) lane++;
+      next.lane = lane;
+      done.add(next); assigned.push(next);
+    }
+    lanesPerGap[r] = Math.max(1, ...bs.map((b) => b.lane + 1));
   }
 
   // 7. rows' vertical positions (gaps grow with the number of tracks they hold)
@@ -324,13 +413,25 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   // 8. nodes & paths
   const lefts = [...Array(N).keys()].map((gi) => cx[gi] - width(gi) / 2);
   const shift = 20 - (lefts.length ? Math.min(...lefts) : 0);
-  const pos = new Map<string, LayoutNode>();
-  groups.forEach((members, gi) => members.forEach((id) => pos.set(id, {
-    id, kind: 'person', x: cx[gi] + memberOff(id) - W / 2 + shift, y: TOP + rowY[rank[gi]], w: W, h: H,
-  })));
-  const centreX = (id: string) => pos.get(id)!.x + W / 2;
+  const basePos = new Map<string, { x: number; y: number }>();
+  const wayX = new Map<string, number>();
+  groups.forEach((members, gi) => members.forEach((id) => {
+    if (isWaypoint.has(id)) { wayX.set(id, cx[gi] + shift); return; }
+    basePos.set(id, { x: cx[gi] + memberOff(id) - W / 2 + shift, y: TOP + rowY[rank[gi]] });
+  }));
 
-  const edges: LayoutEdge[] = [];
+  // Drawing is cheap and separate from arranging, so links can follow a person while they are dragged.
+  const route = (offsets: Offsets = {}) => {
+  const pos = new Map<string, LayoutNode>();
+  for (const [id, b] of basePos) {
+    const o = offsets[id];
+    pos.set(id, { id, kind: 'person', x: b.x + (o?.[0] ?? 0), y: b.y + (o?.[1] ?? 0), w: W, h: H });
+  }
+  const centreX = (id: string) => (isWaypoint.has(id) ? wayX.get(id)! : pos.get(id)!.x + W / 2);
+  const rowTop = (id: string) => TOP + rowY[rank[groupOf.get(id)!]];
+
+  // links are collected as orthogonal polylines first, so crossings can be bridged before drawing
+  const raw: { e: Omit<LayoutEdge, 'd'>; owner: string; pts: Pt[] }[] = [];
   const unionNodes = new Map<string, LayoutNode>();
   const dotAt = new Map<string, Pt>();
   const ensureUnion = (key: string, partners: string[], meta?: { status?: string; former?: boolean; pending?: boolean }) => {
@@ -344,22 +445,23 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
       return uid;
     }
     const [a, b] = [...partners].sort((x, y) => centreX(x) - centreX(y));
-    const pa = pos.get(a)!, gi = groupOf.get(a)!;
-    const adjacent = Math.abs(groups[gi].indexOf(a) - groups[gi].indexOf(b)) === 1;
+    const pa = pos.get(a)!, pb = pos.get(b)!, gi = groupOf.get(a)!;
+    const adjacent = Math.abs(groups[gi].indexOf(a) - groups[gi].indexOf(b)) === 1 && centreX(b) - centreX(a) > 2 * R + 8;
     const ux = (centreX(a) + centreX(b)) / 2;
     const common = { kind: 'partner' as const, former: meta?.former, pending: meta?.pending, target: uid };
     let pt: Pt;
     if (adjacent) {
-      const cy = pa.y + avatarCy;
-      pt = [ux, cy];
-      edges.push({ ...common, id: `e:${a}:${uid}`, source: a, d: roundedPath([[centreX(a) + R + 2, cy], pt]) });
-      edges.push({ ...common, id: `e:${b}:${uid}`, source: b, d: roundedPath([[centreX(b) - R - 2, cy], pt]) });
+      // side by side (if one was dragged higher or lower, the line steps between them)
+      const ya = pa.y + avatarCy, yb = pb.y + avatarCy;
+      pt = [ux, (ya + yb) / 2];
+      raw.push({ e: { ...common, id: `e:${a}:${uid}`, source: a }, owner: uid, pts: [[centreX(a) + R + 2, ya], [ux, ya], pt] });
+      raw.push({ e: { ...common, id: `e:${b}:${uid}`, source: b }, owner: uid, pts: [[centreX(b) - R - 2, yb], [ux, yb], pt] });
     } else {
       // partners with someone between them: link below the names
-      const yb = pa.y + H + 6;
+      const yb = Math.max(pa.y, pb.y) + H + 6;
       pt = [ux, yb];
-      edges.push({ ...common, id: `e:${a}:${uid}`, source: a, d: roundedPath([[centreX(a), pa.y + H], [centreX(a), yb], pt]) });
-      edges.push({ ...common, id: `e:${b}:${uid}`, source: b, d: roundedPath([[centreX(b), pa.y + H], [centreX(b), yb], pt]) });
+      raw.push({ e: { ...common, id: `e:${a}:${uid}`, source: a }, owner: uid, pts: [[centreX(a), pa.y + H], [centreX(a), yb], pt] });
+      raw.push({ e: { ...common, id: `e:${b}:${uid}`, source: b }, owner: uid, pts: [[centreX(b), pb.y + H], [centreX(b), yb], pt] });
     }
     dotAt.set(uid, pt);
     unionNodes.set(uid, { id: uid, kind: 'union', x: pt[0] - U / 2, y: pt[1] - U / 2, w: U, h: U, status: meta?.status });
@@ -367,25 +469,69 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   };
   for (const [k, pr] of pairs) ensureUnion(k, [pr.a, pr.b], pr);
   const busOf = new Map(buses.map((b) => [b.f.key, b]));
+  // the family's track, unless someone was dragged so far that it no longer lies between them
+  const busYOf = (f: Fam, fromY: number, toY: number) => {
+    const b = busOf.get(f.key), y = b ? busY(b) : NaN;
+    return y > fromY + 4 && y < toY - 4 ? y : (fromY + toY) / 2;
+  };
   for (const f of fams.values()) {
+    if (f.key.startsWith('w:')) continue;            // waypoint hops are drawn as part of the real child's link
     const uid = ensureUnion(f.key, f.parents);
     const [ux, uy] = dotAt.get(uid)!;
-    const bus = busOf.get(f.key);
-    for (const child of f.children) {
-      const c = pos.get(child)!;
-      const tx = centreX(child), ty = c.y + 3;
-      const by = bus ? busY(bus) : (uy + ty) / 2;
+    for (const first of f.children) {
+      // follow waypoints (if any) down to the real child
+      const pts: Pt[] = [[ux, uy]];
+      let cur = first, fam = f, fromY = uy;
+      for (;;) {
+        const tx = centreX(cur), top = isWaypoint.has(cur) ? rowTop(cur) : pos.get(cur)!.y + 3;
+        const by = busYOf(fam, fromY, top);
+        pts.push([pts[pts.length - 1][0], by], [tx, by], [tx, top]);
+        if (!isWaypoint.has(cur)) break;
+        pts.push([tx, top + H]);                     // straight down the reserved channel
+        fam = fams.get('w:' + cur)!;
+        fromY = top + H;
+        cur = fam.children[0];
+      }
+      const child = cur;
+      const ty = pos.get(child)!.y + 3;
       const adoptive = g.parentsOf(child).some((p) => f.parents.includes(p.id) && p.type !== 'biological');
-      edges.push({ id: `e:${uid}:${child}`, source: uid, target: child, kind: 'child', adoptive, d: roundedPath([[ux, uy], [ux, by], [tx, by], [tx, ty]]) });
+      raw.push({ e: { id: `e:${uid}:${child}`, source: uid, target: child, kind: 'child', adoptive }, owner: uid, pts });
       // any further recorded parent (e.g. a third, step or adoptive parent) gets its own dashed link
       for (const extra of g.parentsOf(child).filter((p) => ids.has(p.id) && !f.parents.includes(p.id))) {
         const e = pos.get(extra.id)!;
-        const ey = ty - 8;
-        edges.push({ id: `e:${extra.id}:${child}`, source: extra.id, target: child, kind: 'child', adoptive: true, d: roundedPath([[centreX(extra.id), e.y + H], [centreX(extra.id), ey], [tx, ey], [tx, ty]]) });
+        const ey = ty - 8, tx = centreX(child);
+        raw.push({ e: { id: `e:${extra.id}:${child}`, source: extra.id, target: child, kind: 'child', adoptive: true }, owner: 'x:' + extra.id, pts: [[centreX(extra.id), e.y + H], [centreX(extra.id), ey], [tx, ey], [tx, ty]] });
       }
     }
   }
+
+  // Bridges: where one family's horizontal line must cross another family's vertical line, it hops over it,
+  // so the two can never be mistaken for a connection.
+  const cleaned = raw.map((r) => cleanPath(r.pts));
+  const verticals: { owner: string; x: number; lo: number; hi: number }[] = [];
+  cleaned.forEach((pts, i) => {
+    for (let k = 1; k < pts.length; k++) {
+      const [x0, y0] = pts[k - 1], [x1, y1] = pts[k];
+      if (Math.abs(x0 - x1) < 0.5) verticals.push({ owner: raw[i].owner, x: x0, lo: Math.min(y0, y1), hi: Math.max(y0, y1) });
+    }
+  });
+  const edges: LayoutEdge[] = raw.map((r, i) => {
+    const pts = cleaned[i];
+    const hops: number[][] = [];
+    for (let k = 1; k < pts.length; k++) {
+      const [x0, y0] = pts[k - 1], [x1, y1] = pts[k];
+      const xs: number[] = [];
+      if (Math.abs(y0 - y1) < 0.5) {
+        const lo = Math.min(x0, x1) + 10, hi = Math.max(x0, x1) - 10;
+        for (const v of verticals) if (v.owner !== r.owner && v.x > lo && v.x < hi && y0 > v.lo + 1 && y0 < v.hi - 1) xs.push(v.x);
+      }
+      hops.push([...new Set(xs.map((x) => Math.round(x * 10) / 10))]);
+    }
+    return { ...r.e, d: roundedPath(pts, hops) };
+  });
   return { nodes: [...pos.values(), ...unionNodes.values()], edges };
+  };
+  return { ...route(opts.offsets), route, basePos };
 }
 
 /** Weighted isotonic regression (pool-adjacent-violators): closest non-decreasing sequence to y. */
@@ -403,8 +549,8 @@ function isotonic(y: number[], w: number[]): number[] {
   return blocks.flatMap((b) => Array(b.n).fill(b.v));
 }
 
-/** Orthogonal polyline with rounded corners; skips repeated and collinear points. */
-function roundedPath(input: Pt[], radius = 8): string {
+/** Drops repeated points and middle points of straight runs. */
+function cleanPath(input: Pt[]): Pt[] {
   const pts: Pt[] = [];
   for (const p of input) {
     const last = pts[pts.length - 1];
@@ -417,16 +563,41 @@ function roundedPath(input: Pt[], radius = 8): string {
     }
     pts.push(p);
   }
+  return pts;
+}
+
+const HOP = 5;
+/**
+ * Orthogonal polyline with rounded corners. `hops[k]` lists x positions on segment k (a horizontal one)
+ * where it bridges over another line with a small semicircle.
+ */
+function roundedPath(input: Pt[], hops: number[][] = [], radius = 8): string {
+  const pts = hops.length ? input : cleanPath(input);
   if (pts.length < 2) return '';
   let d = `M${pts[0][0]},${pts[0][1]}`;
+  // straight run along segment k up to point (ex, ey), bridging any hops on the way
+  const run = (k: number, ex: number, ey: number) => {
+    const [x0, y0] = pts[k], [x1] = pts[k + 1];
+    const dir = Math.sign(x1 - x0);
+    const xs = (hops[k] ?? []).filter((x) => (x - x0) * dir > 0 && (ex - x) * dir > HOP).sort((a, b) => (a - b) * dir);
+    let last = -Infinity;
+    for (const x of xs) {
+      if (Math.abs(x - last) < HOP * 2 + 2) continue;   // hops too close together share one bridge
+      d += ` L${x - dir * HOP},${y0} A${HOP},${HOP} 0 0 ${dir > 0 ? 1 : 0} ${x + dir * HOP},${y0}`;
+      last = x;
+    }
+    d += ` L${ex},${ey}`;
+  };
   for (let i = 1; i < pts.length - 1; i++) {
     const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
     const l1 = Math.hypot(x1 - x0, y1 - y0), l2 = Math.hypot(x2 - x1, y2 - y1);
     const r = Math.min(radius, l1 / 2, l2 / 2);
     const ax = x1 - ((x1 - x0) / l1) * r, ay = y1 - ((y1 - y0) / l1) * r;
     const bx = x1 + ((x2 - x1) / l2) * r, by = y1 + ((y2 - y1) / l2) * r;
-    d += ` L${ax},${ay} Q${x1},${y1} ${bx},${by}`;
+    run(i - 1, ax, ay);
+    d += ` Q${x1},${y1} ${bx},${by}`;
   }
   const e = pts[pts.length - 1];
-  return d + ` L${e[0]},${e[1]}`;
+  run(pts.length - 2, e[0], e[1]);
+  return d;
 }

@@ -3,15 +3,16 @@ import {
   ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow, useNodesInitialized, BaseEdge,
   type Node, type Edge, type NodeProps, type EdgeProps,
 } from '@xyflow/react';
-import { ChevronDown, ChevronUp, Maximize2, Users, GitBranch, Network, LayoutGrid, Rows3, Plus, LogIn } from 'lucide-react';
+import { ChevronDown, ChevronUp, Maximize2, Users, GitBranch, Network, LayoutGrid, Rows3, Plus, LogIn, Move, RotateCcw, Check } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../store';
-import { layoutTree, visiblePeople, type ViewMode } from '../lib/layout';
+import { layoutTree, visiblePeople, type Offsets, type ViewMode } from '../lib/layout';
+import { api, type ApiError } from '../lib/api';
 import { lifespan, shortName } from '../lib/graph';
-import { Avatar, genColor, PersonPicker } from './ui';
+import { Avatar, Confirm, genColor, PersonPicker } from './ui';
 import { CompactView } from './CompactView';
 
-type PersonData = { id: string; size: number; rel?: string; isYou: boolean; selected: boolean; gen: number; hasKids: boolean; collapsed: boolean; dim: boolean; mini: boolean; onToggle: (id: string) => void };
+type PersonData = { id: string; size: number; rel?: string; isYou: boolean; selected: boolean; linked: boolean; gen: number; hasKids: boolean; collapsed: boolean; dim: boolean; mini: boolean; movable: boolean; onToggle: (id: string) => void };
 type PersonNodeT = Node<PersonData, 'person'>;
 
 // Tree nodes show the person's photo (initials when there is no photo) with their first name below.
@@ -24,9 +25,9 @@ const PersonNode = memo(function PersonNode({ data }: NodeProps<PersonNodeT>) {
   const first = p.first_name || p.nickname || p.last_name || '?';
   const ring = data.isYou ? 'var(--gold)' : data.selected ? 'var(--accent)' : genColor(data.gen);
   return (
-    <div className={`relative flex flex-col items-center w-full h-full transition-opacity ${data.dim ? 'opacity-35' : ''}`} title={label} aria-label={label} role="button">
+    <div className={`relative flex flex-col items-center w-full h-full transition-opacity ${data.dim ? 'opacity-35' : ''} ${data.movable ? 'cursor-grab active:cursor-grabbing' : ''}`} title={label} aria-label={label} role="button">
       <Handle type="target" position={Position.Top} />
-      <div className={`relative rounded-full mt-[3px] transition-transform hover:scale-105 ${p._pending ? 'outline-2 outline-dashed outline-warn outline-offset-4' : ''}`}>
+      <div className={`relative rounded-full mt-[3px] transition-[transform,box-shadow] hover:scale-105 ${data.selected || data.linked ? 'node-glow' : ''} ${data.selected ? 'node-glow-strong' : ''} ${p._pending ? 'outline-2 outline-dashed outline-warn outline-offset-4' : ''}`}>
         <Avatar person={p} size={data.size} ring={ring} />
         {data.hasKids && !data.mini && (
           <button
@@ -49,9 +50,9 @@ const PersonNode = memo(function PersonNode({ data }: NodeProps<PersonNodeT>) {
   );
 });
 
-function UnionNode({ data }: NodeProps<Node<{ former: boolean; solo?: boolean }, 'union'>>) {
+function UnionNode({ data }: NodeProps<Node<{ former: boolean; solo?: boolean; glow?: boolean }, 'union'>>) {
   return (
-    <div className={`size-2.5 rounded-full ${data.solo ? 'opacity-0' : data.former ? 'bg-muted/50' : 'bg-gold'}`}>
+    <div className={`size-2.5 rounded-full ${data.solo ? 'opacity-0' : data.glow ? 'bg-accent union-glow' : data.former ? 'bg-muted/50' : 'bg-gold'}`}>
       <Handle type="target" position={Position.Top} />
       <Handle type="source" position={Position.Bottom} />
     </div>
@@ -86,8 +87,12 @@ interface Props {
 }
 
 function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 'family', showToolbar = true, immersive = false }: Props) {
-  const { graph, engine, perspective } = useApp();
+  const { graph, engine, perspective, isAdmin, data: treeData, refresh, toast } = useApp();
   const [mode, setMode] = useState<ViewMode | 'compact'>(initialMode);
+  // Admins can rearrange people by dragging; links stretch to follow and the positions are saved for everyone.
+  const [arrange, setArrange] = useState(false);
+  const [live, setLive] = useState<Offsets | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 640px)').matches);
   const rf = useReactFlow();
@@ -105,23 +110,48 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   const layoutMode: ViewMode = mode === 'compact' ? 'family' : mode;
   const focusKey = layoutMode === 'descendants' || layoutMode === 'ancestors' ? focus : null;
 
-  const { nodes, edges } = useMemo(() => {
-    if (mode === 'compact') return { nodes: [], edges: [] };
+  // arranging is the slow part and runs only when the family or view changes; drawing follows drags live
+  const base = useMemo(() => {
+    if (mode === 'compact') return null;
     const ids = visiblePeople(graph, layoutMode, focusKey, collapsed);
     const size = mini ? { nodeW: 40, nodeH: 40 } : isMobile ? { nodeW: 56, nodeH: 74 } : { nodeW: 64, nodeH: 82 };
-    const lay = layoutTree(graph, ids, { ...size, compact: mini || isMobile });
+    return layoutTree(graph, ids, { ...size, compact: mini || isMobile });
+  }, [graph, mode, layoutMode, focusKey, collapsed, isMobile, mini]);
+  // manual positions belong to the main family tree (other views are arranged differently)
+  const saved = treeData?.settings.positions;
+  const offsets: Offsets = useMemo(() => (layoutMode === 'family' && !mini ? live ?? saved ?? {} : {}), [layoutMode, mini, live, saved]);
+  const movable = isAdmin && arrange && layoutMode === 'family' && !mini;
+
+  const { nodes, edges } = useMemo(() => {
+    if (!base) return { nodes: [], edges: [] };
+    const lay = base.route(offsets);
     const hl = new Set(highlight ?? []);
+    // the selected person's direct connections: partners, children and parents
+    const sel = selectedId;
+    const selUnions = new Set(lay.edges.filter((e) => e.kind === 'partner' && e.source === sel).map((e) => e.target));
+    if (sel && lay.nodes.some((n) => n.id === 'u:solo:' + sel)) selUnions.add('u:solo:' + sel);
+    const parentUnion = sel ? lay.edges.find((e) => e.kind === 'child' && e.target === sel && e.source.startsWith('u:'))?.source : undefined;
+    const glows = (e: (typeof lay.edges)[number]) => !!sel && (e.kind === 'partner'
+      ? selUnions.has(e.target) || e.target === parentUnion
+      : selUnions.has(e.source) || e.target === sel || e.source === sel);
+    const linked = new Set<string>();
+    for (const e of lay.edges) {
+      if (!glows(e)) continue;
+      if (e.kind === 'partner') linked.add(e.source);
+      else { if (!e.source.startsWith('u:')) linked.add(e.source); linked.add(e.target); }
+    }
+    if (sel) linked.delete(sel);
     const nodes: Node[] = lay.nodes.map((n) => n.kind === 'person'
       ? {
-        id: n.id, type: 'person', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: false,
+        id: n.id, type: 'person', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: movable,
         data: {
-          id: n.id, size: n.w - 6, gen: gens.get(n.id) ?? 0, isYou: n.id === perspective, selected: n.id === selectedId,
+          id: n.id, size: n.w - 6, gen: gens.get(n.id) ?? 0, isYou: n.id === perspective, selected: n.id === selectedId, linked: linked.has(n.id), movable,
           rel: perspective ? (n.id === perspective ? 'You' : engine.describe(perspective, n.id).display) : undefined,
           hasKids: graph.childrenOf(n.id).length > 0 && layoutMode !== 'ancestors', collapsed: collapsed.has(n.id),
           dim: hl.size > 0 && !hl.has(n.id), mini, onToggle: toggle,
         } satisfies PersonData,
       }
-      : { id: n.id, type: 'union', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: false, selectable: false, data: { former: n.status === 'divorced' || n.status === 'annulled' || n.status === 'separated', solo: n.status === 'solo' } });
+      : { id: n.id, type: 'union', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: false, selectable: false, data: { former: n.status === 'divorced' || n.status === 'annulled' || n.status === 'separated', solo: n.status === 'solo', glow: selUnions.has(n.id) || n.id === parentUnion } });
     const pathPairs = new Set<string>();
     for (let i = 1; i < (highlight?.length ?? 0); i++) pathPairs.add([highlight![i - 1], highlight![i]].sort().join('|'));
     const edges: Edge[] = lay.edges.map((e) => {
@@ -134,14 +164,30 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
         else hot = b.some((y) => y !== e.source && pathPairs.has([e.source, y].sort().join('|')))
           || lay.edges.some((c) => c.source === e.target && c.kind === 'child' && pathPairs.has([e.source, c.target].sort().join('|')));
       }
+      const glow = glows(e);
       return {
-        id: e.id, source: e.source, target: e.target, type: 'routed', data: { d: e.d },
-        className: [e.kind === 'partner' ? 'partner' : '', e.former ? 'former' : '', e.adoptive ? 'adoptive' : '', hot ? 'highlight' : ''].join(' '),
+        id: e.id, source: e.source, target: e.target, type: 'routed', data: { d: e.d }, zIndex: glow ? 1 : 0,
+        className: [e.kind === 'partner' ? 'partner' : '', e.former ? 'former' : '', e.adoptive ? 'adoptive' : '', hot ? 'highlight' : '', glow ? 'glow' : sel ? 'faded' : ''].join(' '),
         selectable: false, focusable: false,
       } as Edge;
     });
     return { nodes, edges };
-  }, [graph, engine, mode, layoutMode, focusKey, collapsed, perspective, selectedId, highlight, isMobile, gens, mini, toggle]);
+  }, [base, offsets, graph, engine, perspective, selectedId, highlight, gens, mini, toggle, movable, collapsed, layoutMode]);
+
+  // dragging: work out the offset from the automatic position, redraw live, save when dropped
+  const offsetFor = (id: string, x: number, y: number): [number, number] | null => {
+    const b = base?.basePos.get(id);
+    return b ? [Math.round(x - b.x), Math.round(y - b.y)] : null;
+  };
+  const savePositions = async (next: Offsets) => {
+    setLive(next);
+    try {
+      await api('/settings', { method: 'PUT', body: { positions: next } });
+      await refresh();
+    } catch (e) {
+      toast((e as ApiError).message || 'Could not save the new position', 'error');
+    } finally { setLive(null); }
+  };
 
   // Re-fit when the visible structure changes; centre on a newly selected person
   const structureKey = `${mode}|${focusKey}|${collapsed.size}|${nodes.length}|${isMobile}|${perspective}`;
@@ -166,6 +212,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   }, [selectedId]); // eslint-disable-line
 
   const scoped = (mode === 'descendants' || mode === 'ancestors') && !selectedId;
+  const hasManual = Object.keys(saved ?? {}).length > 0;
 
   return (
     <div className={`relative flex flex-col ${immersive ? 'tree-immersive' : ''} ${className}`}>
@@ -175,6 +222,13 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
             <button className="glass chip h-8 px-3 text-[12px] text-ink" onClick={() => setCollapsed(new Set())}>
               <Maximize2 size={13} /> Expand all
             </button>
+          )}
+          {movable && (
+            <div className="glass chip h-9 pl-3 pr-1 text-[12px] text-ink gap-1.5">
+              <Move size={13} className="text-accent" /> Drag anyone to move them
+              {hasManual && <button className="h-7 px-2 rounded-full hover:bg-surface-2 inline-flex items-center gap-1 text-muted hover:text-ink" onClick={() => setConfirmReset(true)}><RotateCcw size={12} /> Reset</button>}
+              <button className="h-7 px-2.5 rounded-full bg-accent text-accent-ink inline-flex items-center gap-1" onClick={() => setArrange(false)}><Check size={12} /> Done</button>
+            </div>
           )}
           <div className="glass rounded-full p-1 flex items-center gap-0.5" role="tablist" aria-label="Tree view">
             {VIEW_MODES.map((m) => {
@@ -186,6 +240,12 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
                 </button>
               );
             })}
+            {isAdmin && mode === 'family' && (
+              <button onClick={() => setArrange((a) => !a)} aria-pressed={arrange} aria-label="Move people" title="Move people (admin)"
+                className={`h-10 w-10 rounded-full inline-flex items-center justify-center transition-all border-l border-line/60 ${arrange ? 'bg-accent text-accent-ink' : 'text-muted hover:text-ink'}`}>
+                <Move size={17} />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -223,7 +283,15 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
           <ReactFlow
             nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
             onNodeClick={(_, n) => n.type === 'person' && onSelect(n.id)}
-            nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}
+            nodesDraggable={movable} nodesConnectable={false} elementsSelectable={false} nodeDragThreshold={4}
+            onNodeDrag={(_, n) => { const o = offsetFor(n.id, n.position.x, n.position.y); if (o) setLive({ ...(live ?? saved ?? {}), [n.id]: o }); }}
+            onNodeDragStop={(_, n) => {
+              const o = offsetFor(n.id, n.position.x, n.position.y);
+              if (!o) return;
+              const next = { ...(saved ?? {}), [n.id]: o };
+              if (Math.abs(o[0]) < 2 && Math.abs(o[1]) < 2) delete next[n.id];
+              savePositions(next);
+            }}
             minZoom={0.08} maxZoom={2.2}
             panOnScroll={!isMobile} zoomOnPinch preventScrolling proOptions={{ hideAttribution: true }}
             onlyRenderVisibleElements={nodes.length > 300}
@@ -236,6 +304,9 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
           </ReactFlow>
         )}
       </div>
+      <Confirm open={confirmReset} onClose={() => setConfirmReset(false)} title="Reset positions?" confirmLabel="Reset"
+        message="Everyone you moved goes back to the automatic arrangement. Relationships are not changed."
+        onConfirm={() => savePositions({})} />
     </div>
   );
 }

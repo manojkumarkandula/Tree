@@ -62,9 +62,64 @@ const byGender = (g: Gender, m: Code, f: Code): Code | null => (g === 'male' ? m
 /** -1 if a is older than b, 1 if younger, 0 if unknown (child number between siblings, else birth dates). */
 const compareAge = (g: FamilyGraph, a: string, b: string) => g.compareAge(a, b);
 
-export interface TeluguTerm { term: string; english: string }
+export interface TeluguTerm {
+  term: string;
+  /** exact path in English ("father's younger brother") */
+  english: string;
+  /** set when the word is the generation-and-age word for a distant relative rather than an exact kinship term */
+  note?: string;
+}
 
+/**
+ * Telugu word for how `target` (end of path) relates to ego (start). Exact kinship terms where they exist;
+ * every other relative still gets the word the family would use for someone of that generation, gender and age
+ * ("Kuthuru"), marked as "not by blood, but by relation" (or "distant blood relative").
+ */
 export function teluguTerm(g: FamilyGraph, path: PathStep[]): TeluguTerm | null {
+  return exactTerm(g, path) ?? generalTerm(g, path);
+}
+
+const STEP_WORD: Record<PathStep['edge'], string> = { start: '', up: 'parent', down: 'child', spouse: 'spouse', sibling: 'sibling' };
+
+function generalTerm(g: FamilyGraph, path: PathStep[]): TeluguTerm | null {
+  if (path.length < 2) return null;
+  const ego = path[0].personId, target = path[path.length - 1].personId;
+  let gen = 0, blood = true;
+  for (let i = 1; i < path.length; i++) {
+    const s = path[i], from = path[i - 1].personId;
+    if (s.edge === 'up') gen++;
+    if (s.edge === 'down') gen--;
+    if (s.edge === 'spouse') blood = false;
+    const t = s.edge === 'up' ? g.parentsOf(from).find((p) => p.id === s.personId)?.type
+      : s.edge === 'down' ? g.parentsOf(s.personId).find((p) => p.id === from)?.type : undefined;
+    if (t && t !== 'biological' && t !== 'adoptive') blood = false;
+  }
+  const tg = g.get(target)?.gender;
+  const pick = (m: string, f: string) => (tg === 'male' ? m : tg === 'female' ? f : `${m} / ${f}`);
+  const byAge = (vs: string, older: string, younger: string) => {
+    const c = compareAge(g, target, vs);
+    return c < 0 ? older : c > 0 ? younger : `${older} / ${younger}`;
+  };
+  // which side the relation comes through: ego's father, mother, or spouse
+  const first = path[1];
+  const side = first.edge === 'up' ? g.get(first.personId)?.gender : first.edge === 'spouse' ? 'spouse' : null;
+  let term: string;
+  if (gen >= 3) term = pick('Mutthatha', 'Mutthavva');
+  else if (gen === 2) term = pick('Thatha', side === 'male' ? 'Nanamma' : 'Ammamma');
+  else if (gen === 1) {
+    const parent = first.edge === 'up' ? first.personId : null;
+    const male = side === 'male' && parent ? byAge(parent, 'Peddananna', 'Babai') : 'Mavayya';
+    const female = parent && (side === 'male' || side === 'female') ? byAge(parent, 'Peddamma', 'Pinni') : 'Atthayya';
+    term = pick(male, female);
+  } else if (gen === 0) term = pick(byAge(ego, 'Anna', 'Thammudu'), byAge(ego, 'Akka', 'Chelli'));
+  else if (gen === -1) term = pick('Koduku', 'Kuthuru');
+  else if (gen === -2) term = pick('Manavadu', 'Manavaralu');
+  else term = pick('Muni manavadu', 'Muni manavaralu');
+  const english = path.slice(1).map((s) => s.rel || STEP_WORD[s.edge]).join("'s ");
+  return { term, english, note: blood ? 'distant blood relative' : 'not by blood, but by relation' };
+}
+
+function exactTerm(g: FamilyGraph, path: PathStep[]): TeluguTerm | null {
   if (path.length < 2) return null;
   const ego = path[0].personId;
   const egoG = g.get(ego)?.gender;

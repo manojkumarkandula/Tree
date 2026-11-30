@@ -120,6 +120,9 @@ export const settingsUpdate = z.object({
   tagline: txt(200).optional(),
   hideLivingFromPublic: z.boolean().optional(),
   allowPublicView: z.boolean().optional(),
+  // where an administrator dragged people in the tree: person id -> [dx, dy] from the automatic position
+  positions: z.record(z.uuid(), z.tuple([z.number().finite().min(-100000).max(100000), z.number().finite().min(-100000).max(100000)]))
+    .refine((o) => Object.keys(o).length <= 10000, 'Too many positions').optional(),
 });
 export const mergeSchema = z.object({ keepId: z.uuid(), removeId: z.uuid() });
 

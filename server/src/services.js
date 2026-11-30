@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS = {
   tagline: 'Explore Your Family Heritage',
   hideLivingFromPublic: false,
   allowPublicView: true,
+  positions: {},
 };
 
 export async function getSettings(q = db) {

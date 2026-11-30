@@ -16,7 +16,7 @@ export function RelationBadge({ personId, large }: { personId: string; large?: b
   const r = engine.describe(perspective, personId);
   return (
     <span className={`chip ${r.kind === 'none' ? 'bg-surface-2 text-muted' : 'bg-accent-soft text-accent'} ${large ? 'text-sm px-3 py-1.5' : ''}`}>
-      {r.kind === 'none' ? 'Not connected' : r.telugu ? `${r.telugu} (your ${r.english})` : `Your ${r.label.toLowerCase()}`}
+      {r.kind === 'none' ? 'Not connected' : r.telugu ? (r.teluguNote ? `${r.telugu} (${r.teluguNote})` : `${r.telugu} (your ${r.english})`) : `Your ${r.label.toLowerCase()}`}
       {large && <span className="font-normal opacity-70 hidden sm:inline">· as seen by {graph.get(perspective)?.first_name}</span>}
     </span>
   );
@@ -118,7 +118,7 @@ export function ProfileContent({ person, onNavigate }: { person: Person; onNavig
 
       {rel && showPath && (
         <div className="card p-4 fade-in">
-          <div className="text-sm mb-3"><b>{shortName(p)}</b> is {shortName(graph.get(perspective!))}'s {rel.telugu ? <><b className="text-accent">{rel.telugu}</b><span className="text-muted"> ({rel.english})</span></> : <><b className="text-accent">{rel.label.toLowerCase()}</b>{rel.chain && rel.chain.toLowerCase() !== rel.label.toLowerCase() ? <span className="text-muted"> ({rel.chain})</span> : null}</>}.</div>
+          <div className="text-sm mb-3"><b>{shortName(p)}</b> is {shortName(graph.get(perspective!))}'s {rel.telugu ? <><b className="text-accent">{rel.telugu}</b><span className="text-muted"> ({rel.teluguNote ? `${rel.teluguNote}: ${rel.english}` : rel.english})</span></> : <><b className="text-accent">{rel.label.toLowerCase()}</b>{rel.chain && rel.chain.toLowerCase() !== rel.label.toLowerCase() ? <span className="text-muted"> ({rel.chain})</span> : null}</>}.</div>
           <RelationshipPath path={rel.path} commonAncestors={rel.commonAncestors} compact />
           {rel.notes.length > 0 && <ul className="mt-3 text-xs text-muted space-y-1">{rel.notes.map((n) => <li key={n}>• {n}</li>)}</ul>}
         </div>

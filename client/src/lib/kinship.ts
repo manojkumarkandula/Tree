@@ -28,6 +28,8 @@ export interface Relationship {
   telugu?: string;
   /** Exact relationship in plain English, used with the Telugu word ("father's younger brother"). */
   english?: string;
+  /** Set when `telugu` is the general word for a distant relative: "not by blood, but by relation". */
+  teluguNote?: string;
   /** What to show: "Babai (father's younger brother)", or the English label when there is no Telugu word. */
   display: string;
 }
@@ -238,12 +240,12 @@ export class KinshipEngine {
     const name = (id: string) => shortName(this.g.get(id));
     const finish = (r: Omit<Relationship, 'sentence' | 'display'>): Relationship => {
       const te = this.opts.telugu && r.kind !== 'none' ? teluguTerm(this.g, r.path) : null;
-      const display = te ? `${te.term} (${te.english})` : r.label;
+      const display = te ? `${te.term} (${te.note ?? te.english})` : r.label;
       return {
-        ...r, telugu: te?.term, english: te?.english, display,
+        ...r, telugu: te?.term, english: te?.english, teluguNote: te?.note, display,
         sentence: r.kind === 'none'
           ? `No recorded connection between ${name(target)} and ${name(ego)}.`
-          : te ? `${name(target)} is ${name(ego)}'s ${te.term} (${te.english}).`
+          : te ? `${name(target)} is ${name(ego)}'s ${te.term} (${te.note ?? te.english}).`
           : `${name(target)} is ${name(ego)}'s ${r.label.toLowerCase()}.`,
       };
     };

@@ -105,6 +105,18 @@ select.input { @apply pr-8; }
 .react-flow__edge.former .react-flow__edge-path { stroke-dasharray: 5 4; stroke-opacity: .6; }
 .react-flow__edge.adoptive .react-flow__edge-path { stroke-dasharray: 2 4; }
 .react-flow__edge.highlight .react-flow__edge-path { stroke: var(--accent); stroke-opacity: 1; stroke-width: 3; }
+/* the selected person's direct connections glow; everything else steps back */
+.react-flow__edge.glow .react-flow__edge-path {
+  stroke: var(--accent); stroke-opacity: 1; stroke-width: 2.8; stroke-dasharray: none;
+  filter: drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 7px var(--accent));
+  animation: glow-pulse 1.8s ease-in-out infinite;
+}
+.react-flow__edge.faded .react-flow__edge-path { stroke-opacity: .2; }
+@keyframes glow-pulse { 50% { stroke-width: 3.4; filter: drop-shadow(0 0 5px var(--accent)) drop-shadow(0 0 12px var(--accent)); } }
+.node-glow { box-shadow: 0 0 0 2px var(--accent), 0 0 14px 2px color-mix(in srgb, var(--accent) 70%, transparent); }
+.node-glow-strong { box-shadow: 0 0 0 3px var(--accent), 0 0 22px 6px color-mix(in srgb, var(--accent) 75%, transparent); }
+.union-glow { box-shadow: 0 0 8px 2px var(--accent); }
+@media (prefers-reduced-motion: reduce) { .react-flow__edge.glow .react-flow__edge-path { animation: none; } }
 .react-flow__handle { opacity: 0; pointer-events: none; min-width: 1px; min-height: 1px; border: 0; }
 .react-flow__node { cursor: pointer; }
 

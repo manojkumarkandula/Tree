@@ -60,7 +60,7 @@ export interface FamilyEvent {
   _pending?: boolean;
 }
 
-export interface Settings { siteName: string; tagline: string; hideLivingFromPublic: boolean; allowPublicView: boolean }
+export interface Settings { siteName: string; tagline: string; hideLivingFromPublic: boolean; allowPublicView: boolean; positions?: Record<string, [number, number]> }
 
 export interface TreeData {
   persons: Person[];

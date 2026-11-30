@@ -53,7 +53,7 @@ export function FinderPage() {
                 <div className="min-w-0">
                   <div className="text-sm text-muted">{shortName(B)} is {shortName(A)}’s</div>
                   <div className="font-display text-2xl sm:text-3xl font-semibold text-accent leading-tight">{result.kind === 'none' ? 'Not connected' : result.telugu ?? result.label}</div>
-                  {result.telugu && <div className="text-sm text-muted mt-0.5">{shortName(A)}’s {result.english}</div>}
+                  {result.telugu && <div className="text-sm text-muted mt-0.5">{result.teluguNote && <span className="text-ink">{result.teluguNote} · </span>}{shortName(A)}’s {result.english}</div>}
                 </div>
               </div>
               {reverse && reverse.kind !== 'none' && result.kind !== 'self' && (

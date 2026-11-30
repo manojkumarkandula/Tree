@@ -3,26 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { people, parents, unions } from '../../../server/src/demo-data.js';
 import { FamilyGraph } from './graph';
 import { layoutTree, visiblePeople } from './layout';
+import { bridgesOf, checkLayout } from './layout.geom';
 
 const persons = people.map((p: any) => ({ id: p.key, first_name: p.first, last_name: p.last, gender: p.gender, birth_date: p.birth, death_date: p.death, is_living: !p.death } as any));
 const pc = parents.map(([a, b, t]: any, i: number) => ({ id: 'pc' + i, parent_id: a, child_id: b, type: t || 'biological' }));
 const us = unions.map(([a, b, s]: any, i: number) => ({ id: 'u' + i, partner1_id: a, partner2_id: b, status: s }));
 const g = new FamilyGraph({ persons, parentChild: pc, unions: us } as any);
-
-/** Horizontal segments of an orthogonal SVG path (corners are short quadratic curves). */
-function horizontals(d: string) {
-  // points: M/L targets and the end point of each Q corner
-  const pts = [...d.matchAll(/([MLQ])([^MLQ]+)/g)].map((m) => {
-    const nums = m[2].trim().split(/[ ,]+/).map(Number);
-    return [nums[nums.length - 2], nums[nums.length - 1]];
-  });
-  const segs: { y: number; lo: number; hi: number }[] = [];
-  for (let i = 1; i < pts.length; i++) {
-    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
-    if (Math.abs(y0 - y1) < 0.5 && Math.abs(x0 - x1) > 1) segs.push({ y: y0, lo: Math.min(x0, x1), hi: Math.max(x0, x1) });
-  }
-  return segs;
-}
 
 for (const size of [{ nodeW: 64, nodeH: 82 }, { nodeW: 56, nodeH: 74 }, { nodeW: 40, nodeH: 40 }]) {
   describe(`layout ${size.nodeW}px`, () => {
@@ -46,45 +32,12 @@ for (const size of [{ nodeW: 64, nodeH: 82 }, { nodeW: 56, nodeH: 74 }, { nodeW:
       expect(y.get('james')).toBe(y.get('michael'));
     });
 
-    it("never runs two families' links along the same track", () => {
-      const byFamily = new Map<string, { y: number; lo: number; hi: number }[]>();
-      for (const e of lay.edges.filter((x) => x.kind === 'child')) {
-        const fam = e.source;
-        byFamily.set(fam, [...(byFamily.get(fam) ?? []), ...horizontals(e.d)]);
-      }
-      const fams = [...byFamily.entries()];
-      for (let i = 0; i < fams.length; i++) for (let j = i + 1; j < fams.length; j++) {
-        for (const s of fams[i][1]) for (const t of fams[j][1]) {
-          const sameTrack = Math.abs(s.y - t.y) < 1 && s.lo < t.hi - 1 && t.lo < s.hi - 1;
-          expect(sameTrack, `${fams[i][0]} and ${fams[j][0]} share a track at y=${s.y}`).toBe(false);
-        }
-      }
-    });
-
-    it("never crosses one family's links with another's", () => {
-      const segs = (d: string) => {
-        const pts = [...d.matchAll(/([MLQ])([^MLQ]+)/g)].map((m) => { const n = m[2].trim().split(/[ ,]+/).map(Number); return [n[n.length - 2], n[n.length - 1]]; });
-        const v: { x: number; lo: number; hi: number }[] = [], h: { y: number; lo: number; hi: number }[] = [];
-        for (let i = 1; i < pts.length; i++) {
-          const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
-          if (Math.abs(x0 - x1) < 0.5 && Math.abs(y0 - y1) > 1) v.push({ x: x0, lo: Math.min(y0, y1), hi: Math.max(y0, y1) });
-          if (Math.abs(y0 - y1) < 0.5 && Math.abs(x0 - x1) > 1) h.push({ y: y0, lo: Math.min(x0, x1), hi: Math.max(x0, x1) });
-        }
-        return { v, h };
-      };
-      const fam = new Map<string, { v: any[]; h: any[] }>();
-      for (const e of lay.edges.filter((x) => x.kind === 'child')) {
-        const s = segs(e.d), cur = fam.get(e.source) ?? { v: [], h: [] };
-        fam.set(e.source, { v: [...cur.v, ...s.v], h: [...cur.h, ...s.h] });
-      }
-      const crossings: string[] = [];
-      for (const [a, A] of fam) for (const [b, B] of fam) {
-        if (a === b) continue;
-        for (const v of A.v) for (const h of B.h) {
-          if (v.x > h.lo + 1 && v.x < h.hi - 1 && h.y > v.lo + 1 && h.y < v.hi - 1) crossings.push(`${a} × ${b}`);
-        }
-      }
-      expect(crossings).toEqual([]);
+    it('never overlaps, crosses or runs links through people', () => {
+      const r = checkLayout(lay.nodes, lay.edges);
+      expect(r.overlaps).toEqual([]);
+      expect(r.crossings).toEqual([]);
+      expect(r.through).toEqual([]);
+      expect(bridgesOf(lay.edges), 'the demo family needs no bridges at all').toBe(0);
     });
 
     it("places every couple's link point above its own children", () => {
@@ -114,5 +67,25 @@ describe('layout uses the chosen child number', () => {
     const x = (id: string) => lay.nodes.find((n) => n.id === id)!.x;
     expect(x('y')).toBeLessThan(x('z'));
     expect(x('z')).toBeLessThan(x('x'));
+  });
+});
+
+describe('manual positions (admin drag)', () => {
+  const ids = visiblePeople(g, 'family', null, new Set());
+  const base = layoutTree(g, ids, { nodeW: 64, nodeH: 82 });
+  const moved = base.route({ james: [150, 40] });
+  it('moves only that person', () => {
+    const a = new Map(base.nodes.map((n) => [n.id, n])), b = new Map(moved.nodes.map((n) => [n.id, n]));
+    expect(b.get('james')!.x - a.get('james')!.x).toBe(150);
+    expect(b.get('james')!.y - a.get('james')!.y).toBe(40);
+    expect(b.get('michael')!.x).toBe(a.get('michael')!.x);
+  });
+  it('keeps every connection; the links stretch to the new spot', () => {
+    expect(moved.edges.map((e) => e.id).sort()).toEqual(base.edges.map((e) => e.id).sort());
+    const n = moved.nodes.find((x) => x.id === 'james')!;
+    const toJames = moved.edges.find((e) => e.kind === 'child' && e.target === 'james')!;
+    const end = toJames.d.match(/-?[\d.]+/g)!.map(Number).slice(-2);
+    expect(end[0]).toBeCloseTo(n.x + n.w / 2);
+    expect(end[1]).toBeCloseTo(n.y + 3);
   });
 });
