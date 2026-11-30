@@ -1,13 +1,33 @@
 import 'dotenv/config';
 
 const env = process.env;
+
+/**
+ * Accepts a connection string pasted with common extras — surrounding quotes, `psql '…'`, `DATABASE_URL=…`,
+ * spaces or line breaks — and returns just the postgres:// URL. Returns '' when none is set.
+ */
+export function cleanDatabaseUrl(raw = '') {
+  let s = String(raw).trim();
+  if (!s) return '';
+  const m = s.match(/postgres(?:ql)?:\/\/[^\s'"`]+/i);
+  if (m) s = m[0];
+  // The ssl option below already handles encryption; drop sslmode/channel_binding so `pg` does not warn or override it.
+  try {
+    const u = new URL(s);
+    for (const k of ['sslmode', 'channel_binding', 'uselibpqcompat']) u.searchParams.delete(k);
+    s = u.toString();
+  } catch { /* leave as is; startup reports a clear error */ }
+  return s;
+}
+
 const isProd = env.NODE_ENV === 'production';
 
 export const config = {
   isProd,
   port: Number(env.PORT || 3000),
-  databaseUrl: env.DATABASE_URL || '',
-  databaseSsl: env.DATABASE_SSL === 'true',
+  databaseUrl: cleanDatabaseUrl(env.DATABASE_URL),
+  // SSL: on when DATABASE_SSL=true or the pasted URL asked for it (e.g. Neon's ?sslmode=require)
+  databaseSsl: env.DATABASE_SSL === 'true' || /sslmode=(require|verify|prefer)/i.test(env.DATABASE_URL || ''),
   dbPoolMax: Number(env.DB_POOL_MAX || 10),
   pgliteDir: env.PGLITE_DIR || '.data/pglite',
   sessionDays: Number(env.SESSION_DAYS || 30),

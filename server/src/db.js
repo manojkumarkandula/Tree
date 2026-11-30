@@ -10,6 +10,12 @@ let impl = null;
 
 async function createPg() {
   const { default: pg } = await import('pg');
+  let host = '';
+  try { host = new URL(config.databaseUrl).hostname; } catch { /* reported below */ }
+  if (!/^postgres(ql)?:\/\//i.test(config.databaseUrl) || !host || host === 'base') {
+    throw new Error('DATABASE_URL is not a valid connection string. It must look like postgresql://user:password@host/dbname — check for missing or extra characters.');
+  }
+  logger.info(`connecting to postgres at ${host}`);
   const pool = new pg.Pool({
     connectionString: config.databaseUrl,
     ssl: config.databaseSsl ? { rejectUnauthorized: false } : undefined,
