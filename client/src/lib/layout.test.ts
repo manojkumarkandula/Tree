@@ -100,3 +100,19 @@ for (const size of [{ nodeW: 64, nodeH: 82 }, { nodeW: 56, nodeH: 74 }, { nodeW:
     });
   });
 }
+
+describe('layout uses the chosen child number', () => {
+  it('orders siblings by child number when birth dates are unknown', () => {
+    const ps = [
+      { id: 'p', first_name: 'P', gender: 'male', birth_date: null },
+      { id: 'x', first_name: 'X', gender: 'male', birth_date: null, birth_order: 3 },
+      { id: 'y', first_name: 'Y', gender: 'male', birth_date: null, birth_order: 1 },
+      { id: 'z', first_name: 'Z', gender: 'male', birth_date: null, birth_order: 2 },
+    ] as any[];
+    const g2 = new FamilyGraph({ persons: ps, parentChild: ['x', 'y', 'z'].map((c, i) => ({ id: 'e' + i, parent_id: 'p', child_id: c, type: 'biological' })), unions: [] } as any);
+    const lay = layoutTree(g2, visiblePeople(g2, 'family', null, new Set()), { nodeW: 64, nodeH: 82 });
+    const x = (id: string) => lay.nodes.find((n) => n.id === id)!.x;
+    expect(x('y')).toBeLessThan(x('z'));
+    expect(x('z')).toBeLessThan(x('x'));
+  });
+});

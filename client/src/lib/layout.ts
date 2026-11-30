@@ -64,7 +64,7 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   const avatarCy = 3 + R;
   const LANE = 10;
   const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
-  const byBirth = (x: string, y: string) => (g.get(x)?.birth_date ?? '9999').localeCompare(g.get(y)?.birth_date ?? '9999');
+  const byBirth = (x: string, y: string) => g.compareAge(x, y) || (g.get(x)?.birth_date ?? '9999').localeCompare(g.get(y)?.birth_date ?? '9999');
 
   // 1. partner pairs: recorded unions + implicit pairs (two parents of a child without a union record)
   const pairs = new Map<string, { a: string; b: string; status?: string; former?: boolean; pending?: boolean }>();

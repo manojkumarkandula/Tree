@@ -25,7 +25,7 @@ export async function audit(q, user, entity, entityId, action, before, after) {
 
 const PERSON_PUBLIC_COLS = `id, first_name, middle_name, last_name, legal_name, nickname, alt_names, gender,
   birth_date, death_date, is_living, birth_place, current_location, nationality, occupation, biography,
-  notes, branch, photo_id, privacy, is_demo, version, created_at, updated_at`;
+  notes, branch, photo_id, privacy, birth_order, is_demo, version, created_at, updated_at`;
 export { PERSON_PUBLIC_COLS };
 
 /**
@@ -49,13 +49,13 @@ export function projectPerson(p, viewer, settings) {
       alt_names: '', gender: p.gender, birth_date: p.birth_date ? p.birth_date.slice(0, 4) : null,
       death_date: p.death_date ? p.death_date.slice(0, 4) : null, is_living: p.is_living, birth_place: '',
       current_location: '', nationality: '', occupation: '', biography: '', notes: '', branch: p.branch,
-      photo_id: null, privacy: p.privacy, is_demo: p.is_demo, version: p.version, updated_at: p.updated_at, _access: 'limited',
+      photo_id: null, privacy: p.privacy, birth_order: p.birth_order, is_demo: p.is_demo, version: p.version, updated_at: p.updated_at, _access: 'limited',
     };
   }
   return {
     id: p.id, first_name: 'Private', middle_name: '', last_name: 'Person', legal_name: '', nickname: '', alt_names: '',
     gender: p.gender, birth_date: null, death_date: null, is_living: p.is_living, birth_place: '', current_location: '',
-    nationality: '', occupation: '', biography: '', notes: '', branch: '', photo_id: null, privacy: 'private',
+    nationality: '', occupation: '', biography: '', notes: '', branch: '', photo_id: null, privacy: 'private', birth_order: p.birth_order,
     is_demo: p.is_demo, version: p.version, updated_at: p.updated_at, _access: 'private',
   };
 }

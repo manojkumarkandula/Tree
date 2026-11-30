@@ -10,11 +10,12 @@ import { LoadState } from './LoadState';
 
 const blank = {
   first_name: '', middle_name: '', last_name: '', legal_name: '', nickname: '', alt_names: '', gender: 'unknown', birth_date: '', death_date: '',
-  is_living: true, birth_place: '', current_location: '', nationality: '', occupation: '', biography: '', notes: '', branch: '', photo_id: null as string | null, privacy: 'public',
+  is_living: true, birth_place: '', current_location: '', nationality: '', occupation: '', biography: '', notes: '', branch: '', photo_id: null as string | null, privacy: 'public', birth_order: '' as string,
 };
 type Form = typeof blank;
 const PC_TYPES: ParentType[] = ['biological', 'adoptive', 'step', 'foster', 'guardian'];
 const STATUSES: UnionStatus[] = ['married', 'divorced', 'separated', 'widowed', 'partnership', 'engaged', 'annulled'];
+const SIB_TYPES: ParentType[] = ['biological', 'adoptive'];
 const DATE_RE = /^$|^\d{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?)?$/;
 
 export function EditPersonPage() {
@@ -24,19 +25,21 @@ export function EditPersonPage() {
   const nav = useNavigate();
   const isNew = id === 'new';
   const existing = !isNew && id ? graph.get(id) : undefined;
-  const linkAs = params.get('as') as 'parent' | 'child' | 'spouse' | null;
+  const linkAs = params.get('as') as 'parent' | 'child' | 'spouse' | 'sibling' | null;
   const linkOf = params.get('of');
   const [form, setForm] = useState<Form>(blank);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [uploading, setUploading] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [linkType, setLinkType] = useState<ParentType>('biological');
+  const linkSiblings = useLinkSiblings();
 
   useEffect(() => {
     if (existing) {
       const f: any = { ...blank };
       for (const k of Object.keys(blank)) f[k] = (existing as any)[k] ?? (blank as any)[k];
       f.birth_date = existing.birth_date ?? ''; f.death_date = existing.death_date ?? '';
+      f.birth_order = existing.birth_order ? String(existing.birth_order) : '';
       setForm(f);
     } else if (isNew && linkOf && graph.get(linkOf)) {
       const of = graph.get(linkOf)!;
@@ -63,12 +66,13 @@ export function EditPersonPage() {
 
   const save = async () => {
     if (!validate()) return;
-    const body: any = { ...form, birth_date: form.birth_date || null, death_date: form.death_date || null, is_living: form.death_date ? false : form.is_living };
+    const body: any = { ...form, birth_date: form.birth_date || null, death_date: form.death_date || null, birth_order: form.birth_order ? Number(form.birth_order) : null, is_living: form.death_date ? false : form.is_living };
     if (isNew) {
       const newId = crypto.randomUUID();
       body.id = newId;
-      if (linkAs && linkOf) body.link = { as: linkAs, personId: linkOf, type: linkAs === 'spouse' ? undefined : linkType };
+      if (linkAs && linkOf && linkAs !== 'sibling') body.link = { as: linkAs, personId: linkOf, type: linkAs === 'spouse' ? undefined : linkType };
       await enqueue('person.create', { body, label: `Add ${body.first_name || body.last_name}` });
+      if (linkAs === 'sibling' && linkOf) await linkSiblings(linkOf, newId, linkType);
       nav(`/person/${newId}`, { replace: true });
     } else {
       body.version = existing!.version;
@@ -101,9 +105,10 @@ export function EditPersonPage() {
           <Link2 size={16} className="text-accent" /> Will be added as <b>{linkAs}</b> of <b>{shortName(of)}</b>
           {linkAs !== 'spouse' && (
             <select className="input h-9 w-auto text-sm ml-auto" value={linkType} onChange={(e) => setLinkType(e.target.value as ParentType)} aria-label="Relationship type">
-              {PC_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              {(linkAs === 'sibling' ? SIB_TYPES : PC_TYPES).map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
           )}
+          {linkAs === 'sibling' && <SiblingNote personId={of.id} />}
         </div>
       )}
       {!online && <div className="mt-3 rounded-xl bg-warn/12 text-warn p-3 text-sm flex gap-2"><CloudOff size={16} /> You are offline. Changes are saved on this device and synchronised later.</div>}
@@ -144,6 +149,7 @@ export function EditPersonPage() {
           <Field label="Date of death" hint={errors.death_date}><input className={`input ${errors.death_date ? 'border-danger' : ''}`} placeholder="YYYY or blank" inputMode="numeric" value={form.death_date} onChange={(e) => set('death_date', e.target.value)} /></Field>
         </div>
         <p className="text-xs text-muted -mt-3">Partial dates are fine: “1932” or “1932-04”. Leave blank if unknown.</p>
+        <BirthOrderField value={form.birth_order} onChange={(v) => set('birth_order', v)} selfId={existing?.id ?? null} linkAs={linkAs} linkOf={linkOf} />
         <div className="grid sm:grid-cols-2 gap-3">
           <Field label="Place of birth"><input className="input" value={form.birth_place} onChange={(e) => set('birth_place', e.target.value)} /></Field>
           <Field label="Current location"><input className="input" value={form.current_location} onChange={(e) => set('current_location', e.target.value)} /></Field>
@@ -179,18 +185,23 @@ export function EditPersonPage() {
 
 function RelationshipsEditor({ person }: { person: Person }) {
   const { graph, enqueue, toast } = useApp();
-  const [adding, setAdding] = useState<null | 'parent' | 'child' | 'spouse'>(null);
+  const [adding, setAdding] = useState<null | 'parent' | 'child' | 'spouse' | 'sibling'>(null);
+  const linkSiblings = useLinkSiblings();
   const [pick, setPick] = useState<string | null>(null);
   const [type, setType] = useState<ParentType>('biological');
   const [confirm, setConfirm] = useState<null | { label: string; run: () => void }>(null);
   const parents = graph.parentsOf(person.id);
   const children = graph.childrenOf(person.id);
   const partners = graph.partnersOf(person.id);
-  const exclude = useMemo(() => [person.id, ...parents.map((p) => p.id), ...children.map((c) => c.id), ...(adding === 'spouse' ? partners.map((p) => p.id) : [])], [person.id, parents, children, partners, adding]);
+  const siblings = graph.siblingsOf(person.id);
+  const exclude = useMemo(() => [person.id, ...parents.map((p) => p.id), ...children.map((c) => c.id), ...(adding === 'spouse' ? partners.map((p) => p.id) : []), ...(adding === 'sibling' ? siblings.map((s) => s.id) : [])], [person.id, parents, children, partners, siblings, adding]);
 
   const connect = async () => {
     if (!pick || !adding) return;
-    if (adding === 'spouse') {
+    if (adding === 'sibling') {
+      if (graph.ancestorIds(person.id).has(pick) || graph.descendantIds(person.id).has(pick)) return toast('An ancestor or descendant cannot be added as a sibling.', 'error');
+      await linkSiblings(person.id, pick, type);
+    } else if (adding === 'spouse') {
       if (graph.ancestorIds(person.id).has(pick) || graph.descendantIds(person.id).has(pick)) return toast('An ancestor or descendant cannot be added as a spouse.', 'error');
       await enqueue('union.create', { body: { id: crypto.randomUUID(), partner1_id: person.id, partner2_id: pick, status: 'married' }, label: `Marriage: ${shortName(person)} & ${shortName(graph.get(pick))}` });
     } else {
@@ -248,6 +259,19 @@ function RelationshipsEditor({ person }: { person: Person }) {
       </section>
 
       <section>
+        <div className="flex items-center justify-between"><h3 className="font-semibold">Brothers & sisters</h3>
+          <div className="flex gap-1">
+            <button className="btn-ghost btn-sm" onClick={() => setAdding('sibling')}><Link2 size={14} /> Existing</button>
+            <Link className="btn-ghost btn-sm" to={`/edit/new?as=sibling&of=${person.id}`}><UserPlus size={14} /> New</Link>
+          </div></div>
+        {siblings.length === 0 && <p className="text-sm text-muted py-1">No siblings recorded.</p>}
+        {siblings.map((s) => (
+          <Row key={s.id} id={s.id}><span className="text-xs text-muted">{[orderLabel(graph.get(s.id)?.birth_order), s.half ? 'half-sibling' : 'sibling'].filter(Boolean).join(' · ')}</span></Row>
+        ))}
+        {siblings.length > 0 && <p className="text-xs text-muted pt-1">Listed eldest first. Set each person's “Child number” above to fix the order when birth dates are unknown. Siblings are connected through their shared parents. To unlink one, remove the parent link on their profile.</p>}
+      </section>
+
+      <section>
         <div className="flex items-center justify-between"><h3 className="font-semibold">Children</h3>
           <div className="flex gap-1">
             <button className="btn-ghost btn-sm" onClick={() => setAdding('child')}><Link2 size={14} /> Existing</button>
@@ -268,9 +292,10 @@ function RelationshipsEditor({ person }: { person: Person }) {
           <PersonPicker value={pick} onChange={setPick} exclude={exclude} autoFocus />
           {adding !== 'spouse' && (
             <select className="input" value={type} onChange={(e) => setType(e.target.value as ParentType)} aria-label="Relationship type">
-              {PC_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              {(adding === 'sibling' ? SIB_TYPES : PC_TYPES).map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
           )}
+          {adding === 'sibling' && <SiblingNote personId={person.id} otherId={pick} />}
           <div className="flex gap-2 justify-end">
             <button className="btn-ghost btn-sm" onClick={() => { setAdding(null); setPick(null); }}>Cancel</button>
             <button className="btn-primary btn-sm" disabled={!pick} onClick={connect}><Plus size={15} /> Connect</button>
@@ -312,6 +337,86 @@ function UnionEditor({ union, otherId, onRemove }: { union: Union; otherId: stri
             <button className="btn-ghost btn-sm text-danger" onClick={onRemove}><Trash2 size={14} /> Delete record</button>
             <button className="btn-primary btn-sm" onClick={save}><Save size={14} /> Save</button>
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** How `b` becomes a sibling of `a`: which parents each needs, or a placeholder parent when neither has any recorded. */
+function siblingPlan(graph: ReturnType<typeof useApp>['graph'], a: string, b: string | null) {
+  const pa = graph.kinParents(a).map((p) => p.id);
+  const pb = b ? graph.kinParents(b).map((p) => p.id) : [];
+  if (pa.length) return { shared: pa, toA: [] as string[], toB: pa.filter((x) => !pb.includes(x)), placeholder: false };
+  if (pb.length) return { shared: pb, toA: pb, toB: [] as string[], placeholder: false };
+  return { shared: [] as string[], toA: [] as string[], toB: [] as string[], placeholder: true };
+}
+
+/** Siblings are stored through shared parents: link both people to the same parents, adding an "Unknown parent" if none are recorded. */
+function useLinkSiblings() {
+  const { graph, enqueue } = useApp();
+  return async (a: string, b: string, type: ParentType) => {
+    const plan = siblingPlan(graph, a, b);
+    const link = (parent: string, child: string) => enqueue('pc.create', { body: { id: crypto.randomUUID(), parent_id: parent, child_id: child, type }, label: `Link ${shortName(graph.get(parent)) || 'parent'} → ${shortName(graph.get(child)) || 'child'}` });
+    if (plan.placeholder) {
+      const pid = crypto.randomUUID();
+      const of = graph.get(a);
+      await enqueue('person.create', { body: { id: pid, nickname: 'Unknown parent', last_name: of?.last_name ?? '', branch: of?.branch ?? '', gender: 'unknown', privacy: 'public' }, label: 'Add unknown parent' });
+      await link(pid, a);
+      await link(pid, b);
+      return;
+    }
+    for (const p of plan.toA) await link(p, a);
+    for (const p of plan.toB) await link(p, b);
+  };
+}
+
+function SiblingNote({ personId, otherId = null }: { personId: string; otherId?: string | null }) {
+  const { graph } = useApp();
+  const plan = siblingPlan(graph, personId, otherId);
+  const names = plan.shared.map((id) => shortName(graph.get(id))).join(' & ');
+  return (
+    <p className="w-full text-xs text-muted">
+      {plan.placeholder
+        ? <>No parents are recorded yet, so an <b>Unknown parent</b> will be added to connect them. You can name that person later.</>
+        : <>They will share parents: <b>{names}</b>.</>}
+    </p>
+  );
+}
+
+const nth = (n: number) => n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+const orderLabel = (n?: number | null) => (n ? `${nth(n)} child` : '');
+
+/** "Which child of their parents is this person?" — 1st (eldest), 2nd… Shows which numbers siblings already use. */
+function BirthOrderField({ value, onChange, selfId, linkAs, linkOf }: { value: string; onChange: (v: string) => void; selfId: string | null; linkAs: string | null; linkOf: string | null }) {
+  const { graph } = useApp();
+  // the brothers and sisters this person has (or will have once saved)
+  let sibs: string[] = [];
+  if (selfId) sibs = graph.siblingsOf(selfId).map((s) => s.id);
+  else if (linkOf && linkAs === 'sibling') sibs = [linkOf, ...graph.siblingsOf(linkOf).map((s) => s.id)];
+  else if (linkOf && linkAs === 'child') sibs = graph.kinChildren(linkOf).map((c) => c.id);
+  const taken = new Map<number, string[]>();
+  for (const id of sibs) {
+    const n = graph.get(id)?.birth_order;
+    if (n) taken.set(n, [...(taken.get(n) ?? []), graph.get(id)!.first_name || shortName(graph.get(id))]);
+  }
+  const max = Math.max(12, sibs.length + 2, ...taken.keys());
+  const clash = value ? taken.get(Number(value)) : undefined;
+  const ordered = graph.sortByAge(sibs.map((id) => ({ id })));
+  return (
+    <div className="grid sm:grid-cols-2 gap-3 items-start">
+      <Field label="Child number" hint={clash ? `${clash.join(', ')} is also set as ${nth(Number(value))}` : 'Which child of their parents — 1st is the eldest'}>
+        <select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+          <option value="">Not known</option>
+          {Array.from({ length: max }, (_, i) => i + 1).map((n) => (
+            <option key={n} value={n}>{nth(n)}{n === 1 ? ' (eldest)' : ''}{taken.has(n) ? ` — ${taken.get(n)!.join(', ')}` : ''}</option>
+          ))}
+        </select>
+      </Field>
+      {ordered.length > 0 && (
+        <div className="text-xs text-muted sm:pt-7">
+          <span className="font-medium text-ink">Siblings, eldest first: </span>
+          {ordered.map((s) => { const p = graph.get(s.id); return `${p?.first_name || shortName(p)}${p?.birth_order ? ` (${nth(p.birth_order)})` : ''}`; }).join(', ')}
         </div>
       )}
     </div>

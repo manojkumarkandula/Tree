@@ -25,6 +25,8 @@ export interface Person {
   branch: string;
   photo_id: string | null;
   privacy: Privacy;
+  /** child number among their parents' children, 1 = eldest */
+  birth_order?: number | null;
   is_demo: boolean;
   version: number;
   updated_at?: string;

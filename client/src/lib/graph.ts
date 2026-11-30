@@ -48,7 +48,38 @@ export class FamilyGraph {
         out.set(c.id, { id: c.id, half: this.isHalfSibling(id, c.id), viaStep: false });
       }
     }
-    return [...out.values()];
+    return this.sortByAge([...out.values()]);
+  }
+
+  /** True when the two people have at least one recorded parent in common. */
+  shareParent(a: string, b: string) {
+    const pa = new Set(this.parentsOf(a).map((p) => p.id));
+    return this.parentsOf(b).some((p) => pa.has(p.id));
+  }
+
+  /**
+   * -1 if a is older than b, 1 if younger, 0 if unknown.
+   * Between siblings the chosen child number (1st, 2nd…) decides; otherwise birth dates, compared at their shared precision.
+   */
+  compareAge(a: string, b: string) {
+    const A = this.get(a), B = this.get(b);
+    if (!A || !B) return 0;
+    if ((A.birth_order || B.birth_order) && A.birth_order !== B.birth_order && this.shareParent(a, b)) {
+      if (A.birth_order && B.birth_order) return A.birth_order < B.birth_order ? -1 : 1;
+      // only one is numbered: the 1st child is still the eldest of all
+      if (A.birth_order === 1) return -1;
+      if (B.birth_order === 1) return 1;
+    }
+    const x = A.birth_date, y = B.birth_date;
+    if (!x || !y) return 0;
+    const n = Math.min(x.length, y.length);
+    const p = x.slice(0, n), q = y.slice(0, n);
+    return p < q ? -1 : p > q ? 1 : 0;
+  }
+
+  /** Siblings sorted eldest first (child number, then birth date; unknown last). */
+  sortByAge<T extends { id: string }>(list: T[]): T[] {
+    return [...list].sort((x, y) => this.compareAge(x.id, y.id) || (this.get(x.id)?.birth_date ?? '9999').localeCompare(this.get(y.id)?.birth_date ?? '9999'));
   }
 
   isHalfSibling(a: string, b: string) {

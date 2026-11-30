@@ -70,7 +70,7 @@ export function opRequest(op: QueuedOp): { method: string; path: string; body?: 
 const blankPerson = {
   first_name: '', middle_name: '', last_name: '', legal_name: '', nickname: '', alt_names: '', gender: 'unknown' as const,
   birth_date: null, death_date: null, is_living: true, birth_place: '', current_location: '', nationality: '', occupation: '',
-  biography: '', notes: '', branch: '', photo_id: null, privacy: 'public' as const, is_demo: false, version: 1,
+  biography: '', notes: '', branch: '', photo_id: null, privacy: 'public' as const, birth_order: null, is_demo: false, version: 1,
 };
 
 /** Applies queued (not yet synchronised) changes on top of the server snapshot, marking them `_pending`. */

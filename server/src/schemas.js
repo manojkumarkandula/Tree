@@ -32,6 +32,8 @@ export const personFields = {
   branch: txt(100),
   photo_id: z.union([z.uuid(), z.null()]),
   privacy: z.enum(PRIVACY),
+  // child number among their parents' children (1 = eldest); decides elder/younger when birth dates are missing
+  birth_order: z.union([z.number().int().min(1).max(30), z.null()]),
 };
 
 export const personCreate = z.object({

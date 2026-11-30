@@ -5,7 +5,7 @@ import { FamilyGraph } from './graph';
 import { KinshipEngine } from './kinship';
 
 function build(extra: { people?: any[]; parents?: [string, string, string?][]; unions?: [string, string, string][] } = {}, telugu = true) {
-  const persons = [...people, ...(extra.people ?? [])].map((p: any) => ({ id: p.key, first_name: p.first, last_name: p.last, gender: p.gender, birth_date: p.birth, death_date: p.death, is_living: !p.death } as any));
+  const persons = [...people, ...(extra.people ?? [])].map((p: any) => ({ id: p.key, first_name: p.first, last_name: p.last, gender: p.gender, birth_date: p.birth, death_date: p.death, is_living: !p.death, birth_order: p.order ?? null } as any));
   const pc = [...parents, ...(extra.parents ?? [])].map(([a, b, t]: any, i: number) => ({ id: 'pc' + i, parent_id: a, child_id: b, type: t || 'biological' }));
   const us = [...unions, ...(extra.unions ?? [])].map(([a, b, s]: any, i: number) => ({ id: 'u' + i, partner1_id: a, partner2_id: b, status: s }));
   return new KinshipEngine(new FamilyGraph({ persons, parentChild: pc, unions: us } as any), { telugu });
@@ -98,4 +98,21 @@ describe('ages, gender and options', () => {
     expect(r.telugu).toBeUndefined();
     expect(r.display).toBe(r.label);
   });
+});
+
+describe('child number decides elder/younger when birth dates are missing', () => {
+  const fam = (orderA: number | null, orderB: number | null) => build({
+    people: [
+      { key: 'gp', first: 'Gp', last: 'R', gender: 'male', birth: null },
+      { key: 'a', first: 'A', last: 'R', gender: 'male', birth: null, order: orderA },
+      { key: 'b', first: 'B', last: 'R', gender: 'male', birth: null, order: orderB },
+      { key: 'kid', first: 'Kid', last: 'R', gender: 'male', birth: null },
+    ],
+    parents: [['gp', 'a'], ['gp', 'b'], ['a', 'kid']],
+  });
+  it("father's brother chosen as 1st child is Peddananna", () => expect(fam(2, 1).describe('kid', 'b').telugu).toBe('Peddananna'));
+  it("father's brother chosen as 3rd child is Babai", () => expect(fam(2, 3).describe('kid', 'b').telugu).toBe('Babai'));
+  it('a brother chosen as the elder is Anna', () => expect(fam(2, 1).describe('a', 'b').telugu).toBe('Anna'));
+  it('a 1st child is eldest even when the other is unnumbered', () => expect(fam(null, 1).describe('kid', 'b').telugu).toBe('Peddananna'));
+  it('unknown order still shows both words', () => expect(fam(null, 2).describe('kid', 'b').telugu).toBe('Peddananna / Babai'));
 });

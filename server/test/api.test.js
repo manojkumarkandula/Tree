@@ -90,6 +90,14 @@ test('wrong password is rejected with a generic message', async () => {
   assert.equal(r.body.error, 'invalid_credentials');
 });
 
+test('child number (birth order) is saved, updated and validated', async () => {
+  const p = (await admin.post('/persons', P('Second', { birth_order: 2 }))).body.person;
+  assert.equal(p.birth_order, 2);
+  const up = await admin.put(`/persons/${p.id}`, { birth_order: null, version: p.version });
+  assert.equal(up.body.birth_order, null);
+  assert.equal((await admin.post('/persons', P('Bad', { birth_order: 0 }))).status, 400);
+});
+
 test('adding a person and connecting parents/children is bidirectional', async () => {
   const parent = (await admin.post('/persons', P('Parent', { gender: 'female' }))).body.person;
   const child = (await admin.post('/persons', { ...P('Child'), link: { as: 'child', personId: parent.id } })).body;

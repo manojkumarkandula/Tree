@@ -59,14 +59,8 @@ const isSib = (c: Code) => c === 'B' || c === 'Z';
 const isParentOf = (g: FamilyGraph, parent: string, child: string) => g.parentsOf(child).some((p) => p.id === parent && p.type !== 'step');
 const byGender = (g: Gender, m: Code, f: Code): Code | null => (g === 'male' ? m : g === 'female' ? f : null);
 
-/** -1 if a was born before b (a is older), 1 if after, 0 if unknown. Partial dates compare at shared precision. */
-function compareAge(g: FamilyGraph, a: string, b: string) {
-  const x = g.get(a)?.birth_date, y = g.get(b)?.birth_date;
-  if (!x || !y) return 0;
-  const n = Math.min(x.length, y.length);
-  const p = x.slice(0, n), q = y.slice(0, n);
-  return p < q ? -1 : p > q ? 1 : 0;
-}
+/** -1 if a is older than b, 1 if younger, 0 if unknown (child number between siblings, else birth dates). */
+const compareAge = (g: FamilyGraph, a: string, b: string) => g.compareAge(a, b);
 
 export interface TeluguTerm { term: string; english: string }
 
