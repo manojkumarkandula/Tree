@@ -73,19 +73,42 @@ describe('layout uses the chosen child number', () => {
 describe('manual positions (admin drag)', () => {
   const ids = visiblePeople(g, 'family', null, new Set());
   const base = layoutTree(g, ids, { nodeW: 64, nodeH: 82 });
-  const moved = base.route({ james: [150, 40] });
-  it('moves only that person', () => {
-    const a = new Map(base.nodes.map((n) => [n.id, n])), b = new Map(moved.nodes.map((n) => [n.id, n]));
-    expect(b.get('james')!.x - a.get('james')!.x).toBe(150);
-    expect(b.get('james')!.y - a.get('james')!.y).toBe(40);
-    expect(b.get('michael')!.x).toBe(a.get('michael')!.x);
+  const at = (lay: { nodes: { id: string; x: number; y: number; w: number; h: number }[] }, id: string) => lay.nodes.find((n) => n.id === id)!;
+  const people = (lay: typeof base) => lay.nodes.filter((n) => n.kind === 'person');
+
+  it('a move into empty space lands exactly where it was dropped, and only that person moves', () => {
+    const moved = base.route({ peter: [400, 0] });
+    expect(at(moved, 'peter').x - at(base, 'peter').x).toBe(400);
+    expect(at(moved, 'michael').x).toBe(at(base, 'michael').x);
   });
-  it('keeps every connection; the links stretch to the new spot', () => {
+  it('keeps every connection; the link stretches to the new spot', () => {
+    const moved = base.route({ peter: [400, 0] });
     expect(moved.edges.map((e) => e.id).sort()).toEqual(base.edges.map((e) => e.id).sort());
-    const n = moved.nodes.find((x) => x.id === 'james')!;
-    const toJames = moved.edges.find((e) => e.kind === 'child' && e.target === 'james')!;
-    const end = toJames.d.match(/-?[\d.]+/g)!.map(Number).slice(-2);
+    const n = at(moved, 'peter');
+    const link = moved.edges.find((e) => e.kind === 'child' && e.target === 'peter')!;
+    const end = link.d.match(/-?[\d.]+/g)!.map(Number).slice(-2);
     expect(end[0]).toBeCloseTo(n.x + n.w / 2);
     expect(end[1]).toBeCloseTo(n.y + 3);
+  });
+  it('dropping someone on top of another person nudges them to the nearest free spot', () => {
+    const m = at(base, 'michael'), e = at(base, 'emily');
+    const moved = base.route({ michael: [e.x - m.x, e.y - m.y] });
+    const ps = people(moved);
+    for (const a of ps) for (const b of ps) if (a !== b) expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h, `${a.id}/${b.id}`).toBe(false);
+  });
+  it('a child cannot be placed above their parents', () => {
+    const moved = base.route({ james: [0, -600] });
+    expect(at(moved, 'james').y).toBeGreaterThan(at(moved, 'thomas').y + 82);
+  });
+  it('while being dragged, the person follows the pointer exactly', () => {
+    const moved = base.route({ james: [0, -600] }, new Set(['james']));
+    expect(at(moved, 'james').y - at(base, 'james').y).toBe(-600);
+  });
+  it('someone not yet connected to anyone waits in a tidy row under the tree', () => {
+    const g2 = new FamilyGraph({ persons: [...persons, { id: 'new', first_name: 'New', gender: 'male', birth_date: null, is_living: true } as any], parentChild: pc, unions: us } as any);
+    const lay = layoutTree(g2, visiblePeople(g2, 'family', null, new Set()), { nodeW: 64, nodeH: 82 });
+    const others = lay.nodes.filter((n) => n.kind === 'person' && n.id !== 'new');
+    expect(at(lay, 'new').y).toBeGreaterThan(Math.max(...others.map((n) => n.y)));
+    expect(at(lay, 'new').x, 'starts under the tree, not off to one side').toBeCloseTo(Math.min(...others.map((n) => n.x)), 0);
   });
 });

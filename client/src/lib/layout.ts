@@ -174,8 +174,15 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
       if (r !== rank[i]) { rank[i] = r; changed = true; }
     }
   }
+  const famsOfChildCount = (id: string) => [...fams.values()].filter((f) => f.parents.includes(id) || f.children.includes(id)).length;
   const minRank = Math.min(0, ...rank);
   for (let i = 0; i < N; i++) rank[i] -= minRank;
+  // people not connected to anyone yet (e.g. just added) wait in a tidy row under the tree, not among the founders
+  const lonely = [...Array(N).keys()].filter((i) => groups[i].length === 1 && !pars[i].size && !kids[i].size && !famsOfChildCount(groups[i][0]));
+  if (lonely.length && lonely.length < N) {
+    const bottom = Math.max(...[...Array(N).keys()].filter((i) => !lonely.includes(i)).map((i) => rank[i]));
+    for (const i of lonely) rank[i] = bottom + 1;
+  }
   const maxRank = Math.max(0, ...rank);
 
   // 3b. Long links: a child more than one row below their parents (e.g. an uncle who married his niece) gets
@@ -360,6 +367,13 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   }
   // final pass: centre couples exactly over their children wherever their row has room
   for (let r = maxRank - 1; r >= 0; r--) placeRow(rows[r], wantFromChildren);
+  // the row of not-yet-connected people starts under the tree's left edge, in name order
+  if (lonely.length && lonely.length < N) {
+    const rest = [...Array(N).keys()].filter((i) => !lonely.includes(i));
+    let x = Math.min(...rest.map((i) => cx[i] - width(i) / 2));
+    const label = (i: number) => { const p = g.get(groups[i][0]); return `${p?.first_name ?? ''} ${p?.last_name ?? ''}`.toLowerCase(); };
+    for (const i of [...lonely].sort((a, b) => label(a).localeCompare(label(b)))) { cx[i] = x + width(i) / 2; x += width(i) + sep; }
+  }
 
   // 6. link lanes: families whose links share a gap get separate tracks when their spans overlap
   const buses: Bus[] = [];
@@ -421,11 +435,36 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   }));
 
   // Drawing is cheap and separate from arranging, so links can follow a person while they are dragged.
-  const route = (offsets: Offsets = {}) => {
+  // `dragging`: people being moved right now; they follow the pointer exactly and are tidied when dropped.
+  const route = (offsets: Offsets = {}, dragging: Set<string> = new Set()) => {
   const pos = new Map<string, LayoutNode>();
   for (const [id, b] of basePos) {
     const o = offsets[id];
     pos.set(id, { id, kind: 'person', x: b.x + (o?.[0] ?? 0), y: b.y + (o?.[1] ?? 0), w: W, h: H });
+  }
+  // Manual positions stay tidy even after the family changes (new people shift the automatic layout):
+  // a moved person stays below their parents and above their children, and never sits on top of anyone.
+  const moved = Object.keys(offsets).filter((id) => pos.has(id) && !dragging.has(id));
+  for (const id of moved) {
+    const p = pos.get(id)!;
+    const above = g.parentsOf(id).map((x) => pos.get(x.id)).filter((x): x is LayoutNode => !!x);
+    const below = g.childrenOf(id).map((x) => pos.get(x.id)).filter((x): x is LayoutNode => !!x);
+    const lo = above.length ? Math.max(...above.map((q) => q.y)) + H + 20 : -Infinity;
+    const hi = below.length ? Math.min(...below.map((q) => q.y)) - H - 20 : Infinity;
+    if (lo <= hi) p.y = Math.min(Math.max(p.y, lo), hi);
+  }
+  const clash = (a: { x: number; y: number }, b: LayoutNode) => Math.abs(a.x - b.x) < W + sep && Math.abs(a.y - b.y) < H + 4;
+  const settled = [...pos.values()].filter((p) => !moved.includes(p.id));
+  for (const id of moved) {
+    const p = pos.get(id)!;
+    if (settled.some((q) => clash(p, q))) {
+      // nearest free spot along the same row
+      for (let k = 1; k < 400; k++) {
+        const x = [p.x + k * 6, p.x - k * 6].find((cxv) => !settled.some((q) => clash({ x: cxv, y: p.y }, q)));
+        if (x !== undefined) { p.x = x; break; }
+      }
+    }
+    settled.push(p);
   }
   const centreX = (id: string) => (isWaypoint.has(id) ? wayX.get(id)! : pos.get(id)!.x + W / 2);
   const rowTop = (id: string) => TOP + rowY[rank[groupOf.get(id)!]];

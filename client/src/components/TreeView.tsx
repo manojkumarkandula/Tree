@@ -61,6 +61,13 @@ function UnionNode({ data }: NodeProps<Node<{ former: boolean; solo?: boolean; g
 
 const nodeTypes = { person: PersonNode, union: UnionNode };
 
+// Sizes and connection points are given up front. Otherwise React Flow forgets its measured ones whenever the node
+// list is rebuilt (every step of a drag): lines vanish and "fit to screen" stops working.
+const handlesFor = (w: number, h: number) => [
+  { type: 'target' as const, position: Position.Top, x: w / 2, y: 0, width: 1, height: 1 },
+  { type: 'source' as const, position: Position.Bottom, x: w / 2, y: h, width: 1, height: 1 },
+];
+
 // Links are routed by the layout (lib/layout.ts); the edge only draws the precomputed path.
 function RoutedEdge({ id, data }: EdgeProps<Edge<{ d: string }>>) {
   return <BaseEdge id={id} path={data?.d ?? ''} />;
@@ -92,6 +99,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   // Admins can rearrange people by dragging; links stretch to follow and the positions are saved for everyone.
   const [arrange, setArrange] = useState(false);
   const [live, setLive] = useState<Offsets | null>(null);
+  const [dragging, setDragging] = useState<Set<string>>(new Set());
   const [confirmReset, setConfirmReset] = useState(false);
   // people picked for moving together (box-select on a computer, or Ctrl/Shift-click)
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -127,7 +135,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
 
   const { nodes, edges } = useMemo(() => {
     if (!base) return { nodes: [], edges: [] };
-    const lay = base.route(offsets);
+    const lay = base.route(offsets, dragging);
     const hl = new Set(highlight ?? []);
     // the selected person's direct connections: partners, children and parents
     const sel = selectedId;
@@ -146,7 +154,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
     if (sel) linked.delete(sel);
     const nodes: Node[] = lay.nodes.map((n) => n.kind === 'person'
       ? {
-        id: n.id, type: 'person', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: movable, selected: movable && picked.has(n.id), selectable: movable,
+        id: n.id, type: 'person', position: { x: n.x, y: n.y }, width: n.w, height: n.h, measured: { width: n.w, height: n.h }, handles: handlesFor(n.w, n.h), draggable: movable, selected: movable && picked.has(n.id), selectable: movable,
         data: {
           id: n.id, size: n.w - 6, gen: gens.get(n.id) ?? 0, isYou: n.id === perspective, selected: n.id === selectedId, linked: linked.has(n.id), picked: movable && picked.has(n.id), movable,
           rel: perspective ? (n.id === perspective ? 'You' : engine.describe(perspective, n.id).display) : undefined,
@@ -154,7 +162,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
           dim: hl.size > 0 && !hl.has(n.id), mini, onToggle: toggle,
         } satisfies PersonData,
       }
-      : { id: n.id, type: 'union', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: false, selectable: false, data: { former: n.status === 'divorced' || n.status === 'annulled' || n.status === 'separated', solo: n.status === 'solo', glow: selUnions.has(n.id) || n.id === parentUnion } });
+      : { id: n.id, type: 'union', position: { x: n.x, y: n.y }, width: n.w, height: n.h, measured: { width: n.w, height: n.h }, handles: handlesFor(n.w, n.h), draggable: false, selectable: false, data: { former: n.status === 'divorced' || n.status === 'annulled' || n.status === 'separated', solo: n.status === 'solo', glow: selUnions.has(n.id) || n.id === parentUnion } });
     const pathPairs = new Set<string>();
     for (let i = 1; i < (highlight?.length ?? 0); i++) pathPairs.add([highlight![i - 1], highlight![i]].sort().join('|'));
     const edges: Edge[] = lay.edges.map((e) => {
@@ -175,7 +183,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
       } as Edge;
     });
     return { nodes, edges };
-  }, [base, offsets, graph, engine, perspective, selectedId, highlight, gens, mini, toggle, movable, picked, collapsed, layoutMode]);
+  }, [base, offsets, dragging, graph, engine, perspective, selectedId, highlight, gens, mini, toggle, movable, picked, collapsed, layoutMode]);
 
   // dragging: work out the offset from the automatic position, redraw live, save when dropped
   const offsetFor = (id: string, x: number, y: number): [number, number] | null => {
@@ -185,10 +193,13 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   // one or many people dragged: redraw live while moving, save when dropped
   const dragMany = (moved: Node[]) => {
     const next: Offsets = { ...(live ?? saved ?? {}) };
-    for (const n of moved) { if (n.type !== 'person') continue; const o = offsetFor(n.id, n.position.x, n.position.y); if (o) next[n.id] = o; }
+    const ids = new Set<string>();
+    for (const n of moved) { if (n.type !== 'person') continue; const o = offsetFor(n.id, n.position.x, n.position.y); if (o) { next[n.id] = o; ids.add(n.id); } }
+    setDragging(ids);
     setLive(next);
   };
   const dropMany = (moved: Node[]) => {
+    setDragging(new Set());
     const next: Offsets = { ...(saved ?? {}) };
     for (const n of moved) {
       if (n.type !== 'person') continue;
