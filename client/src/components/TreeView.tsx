@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow, useNodesInitialized,
-  type Node, type Edge, type NodeProps,
+  ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, useReactFlow, useNodesInitialized, BaseEdge,
+  type Node, type Edge, type NodeProps, type EdgeProps,
 } from '@xyflow/react';
 import { ChevronDown, ChevronUp, Maximize2, Users, GitBranch, Network, LayoutGrid, Rows3, Plus, LogIn } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -49,9 +49,9 @@ const PersonNode = memo(function PersonNode({ data }: NodeProps<PersonNodeT>) {
   );
 });
 
-function UnionNode({ data }: NodeProps<Node<{ former: boolean }, 'union'>>) {
+function UnionNode({ data }: NodeProps<Node<{ former: boolean; solo?: boolean }, 'union'>>) {
   return (
-    <div className={`size-2.5 rounded-full ${data.former ? 'bg-muted/50' : 'bg-gold'}`}>
+    <div className={`size-2.5 rounded-full ${data.solo ? 'opacity-0' : data.former ? 'bg-muted/50' : 'bg-gold'}`}>
       <Handle type="target" position={Position.Top} />
       <Handle type="source" position={Position.Bottom} />
     </div>
@@ -59,6 +59,12 @@ function UnionNode({ data }: NodeProps<Node<{ former: boolean }, 'union'>>) {
 }
 
 const nodeTypes = { person: PersonNode, union: UnionNode };
+
+// Links are routed by the layout (lib/layout.ts); the edge only draws the precomputed path.
+function RoutedEdge({ id, data }: EdgeProps<Edge<{ d: string }>>) {
+  return <BaseEdge id={id} path={data?.d ?? ''} />;
+}
+const edgeTypes = { routed: RoutedEdge };
 
 export const VIEW_MODES: { id: ViewMode | 'compact'; label: string; icon: typeof Users }[] = [
   { id: 'family', label: 'Family tree', icon: Network },
@@ -115,7 +121,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
           dim: hl.size > 0 && !hl.has(n.id), mini, onToggle: toggle,
         } satisfies PersonData,
       }
-      : { id: n.id, type: 'union', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: false, selectable: false, data: { former: n.status === 'divorced' || n.status === 'annulled' || n.status === 'separated' } });
+      : { id: n.id, type: 'union', position: { x: n.x, y: n.y }, width: n.w, height: n.h, draggable: false, selectable: false, data: { former: n.status === 'divorced' || n.status === 'annulled' || n.status === 'separated', solo: n.status === 'solo' } });
     const pathPairs = new Set<string>();
     for (let i = 1; i < (highlight?.length ?? 0); i++) pathPairs.add([highlight![i - 1], highlight![i]].sort().join('|'));
     const edges: Edge[] = lay.edges.map((e) => {
@@ -129,10 +135,9 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
           || lay.edges.some((c) => c.source === e.target && c.kind === 'child' && pathPairs.has([e.source, c.target].sort().join('|')));
       }
       return {
-        id: e.id, source: e.source, target: e.target, type: e.kind === 'partner' ? 'straight' : 'smoothstep',
+        id: e.id, source: e.source, target: e.target, type: 'routed', data: { d: e.d },
         className: [e.kind === 'partner' ? 'partner' : '', e.former ? 'former' : '', e.adoptive ? 'adoptive' : '', hot ? 'highlight' : ''].join(' '),
         selectable: false, focusable: false,
-        ...(e.kind === 'child' ? { pathOptions: { borderRadius: 12 } } : {}),
       } as Edge;
     });
     return { nodes, edges };
@@ -216,7 +221,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
           <EmptyTree />
         ) : (
           <ReactFlow
-            nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+            nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
             onNodeClick={(_, n) => n.type === 'person' && onSelect(n.id)}
             nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}
             minZoom={0.08} maxZoom={2.2}

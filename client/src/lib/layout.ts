@@ -1,11 +1,15 @@
-// Family-tree layout using dagre. Couples connect into a small "union" node; children hang from it.
-import dagre from '@dagrejs/dagre';
+// Family-tree layout. Couples connect at a small "union" dot; children hang from it.
 import type { FamilyGraph } from './graph';
 
 export type ViewMode = 'family' | 'descendants' | 'ancestors' | 'overview';
 
 export interface LayoutNode { id: string; kind: 'person' | 'union'; x: number; y: number; w: number; h: number; status?: string }
-export interface LayoutEdge { id: string; source: string; target: string; kind: 'partner' | 'child'; former?: boolean; adoptive?: boolean; pending?: boolean }
+export interface LayoutEdge {
+  id: string; source: string; target: string; kind: 'partner' | 'child';
+  former?: boolean; adoptive?: boolean; pending?: boolean;
+  /** SVG path in flow coordinates */
+  d: string;
+}
 
 export function visiblePeople(g: FamilyGraph, mode: ViewMode, focus: string | null, collapsed: Set<string>): Set<string> {
   let ids: Set<string>;
@@ -37,12 +41,30 @@ export function visiblePeople(g: FamilyGraph, mode: ViewMode, focus: string | nu
   return ids;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Generational family-tree layout.
+//  1. Partners (a couple, or a chain of remarriages) form one block, so spouses always sit together.
+//  2. Every block gets a generation row; rows are ordered to minimise crossings (barycentre sweeps),
+//     which keeps siblings next to each other.
+//  3. Horizontal positions are solved row by row (isotonic regression): children are centred under
+//     their parents and couples over their children, with even minimum spacing and no overlap.
+//  4. Each family's links run on their own horizontal track ("lane"), so lines from different
+//     families never lie on top of each other. Corners are rounded.
+// ---------------------------------------------------------------------------------------------
+type Pt = [number, number];
+interface Fam { key: string; parents: string[]; children: string[]; group: number }
+interface Bus { f: Fam; gapRow: number; lo: number; hi: number; lane: number }
+
 export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: number; nodeH: number; compact?: boolean }) {
-  // Strategy: every group of partners (a couple, or a chain of remarriages) becomes ONE block in dagre,
-  // so spouses always sit side by side. Children hang from a small union dot between their parents.
-  const U = 10;
-  const gap = Math.round(opts.nodeW * 0.35);
+  const W = opts.nodeW, H = opts.nodeH;
+  const U = 10;                                 // union dot size
+  const gap = Math.round(W * 0.5);              // between partners
+  const sep = Math.round(W * 0.42);             // between neighbouring blocks
+  const R = (W - 6) / 2;                        // avatar radius (avatar is W-6 wide, 3px from the top)
+  const avatarCy = 3 + R;
+  const LANE = 10;
   const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const byBirth = (x: string, y: string) => (g.get(x)?.birth_date ?? '9999').localeCompare(g.get(y)?.birth_date ?? '9999');
 
   // 1. partner pairs: recorded unions + implicit pairs (two parents of a child without a union record)
   const pairs = new Map<string, { a: string; b: string; status?: string; former?: boolean; pending?: boolean }>();
@@ -55,7 +77,7 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
       pairs.set(k, { a: pl.union.partner1_id, b: pl.union.partner2_id, status: st, former: st === 'divorced' || st === 'annulled' || st === 'separated', pending: pl.union._pending });
     }
   }
-  const childParents = new Map<string, string[]>(); // child → parents used for its union
+  const childParents = new Map<string, string[]>();
   for (const id of ids) {
     const ps = g.parentsOf(id).filter((p) => ids.has(p.id)).map((p) => p.id);
     if (!ps.length) continue;
@@ -71,76 +93,340 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
     childParents.set(id, chosen);
   }
 
-  // 2. connected partner groups, ordered as a chain
+  // 2. partner blocks, ordered as a chain (the person with most partners ends up in the middle)
   const adj = new Map<string, string[]>();
   for (const { a, b } of pairs.values()) { adj.set(a, [...(adj.get(a) ?? []), b]); adj.set(b, [...(adj.get(b) ?? []), a]); }
   const groupOf = new Map<string, number>();
   const groups: string[][] = [];
-  const byBirth = (x: string, y: string) => (g.get(x)?.birth_date ?? '9999').localeCompare(g.get(y)?.birth_date ?? '9999');
   for (const id of [...ids].sort(byBirth)) {
     if (groupOf.has(id)) continue;
     const comp: string[] = [];
     const stack = [id];
     const seen = new Set([id]);
     while (stack.length) { const x = stack.pop()!; comp.push(x); for (const n of adj.get(x) ?? []) if (!seen.has(n)) { seen.add(n); stack.push(n); } }
-    // order: walk from an endpoint (degree ≤ 1) so partners are adjacent; person with most partners ends up in the middle
     const start = comp.find((x) => (adj.get(x)?.length ?? 0) <= 1) ?? comp[0];
     const order: string[] = [];
     const vis = new Set<string>();
-    const walk = (x: string) => { vis.add(x); order.push(x); for (const n of (adj.get(x) ?? []).sort(byBirth)) if (!vis.has(n)) walk(n); };
+    const walk = (x: string) => { vis.add(x); order.push(x); for (const n of [...(adj.get(x) ?? [])].sort(byBirth)) if (!vis.has(n)) walk(n); };
     walk(start);
-    // put a man first in simple couples for a conventional look (purely cosmetic)
+    for (const x of comp) if (!vis.has(x)) order.push(x);
     if (order.length === 2 && g.get(order[1])?.gender === 'male' && g.get(order[0])?.gender !== 'male') order.reverse();
-    const gi = groups.length;
     groups.push(order);
-    for (const x of order) groupOf.set(x, gi);
+    for (const x of order) groupOf.set(x, groups.length - 1);
   }
+  const width = (gi: number) => groups[gi].length * W + (groups[gi].length - 1) * gap;
+  const memberOff = (id: string) => {
+    const gi = groupOf.get(id)!, j = groups[gi].indexOf(id);
+    return j * (W + gap) + W / 2 - width(gi) / 2;
+  };
 
-  // 3. dagre over groups
-  const dg = new dagre.graphlib.Graph();
-  dg.setGraph({ rankdir: 'TB', nodesep: Math.round(opts.nodeW * 0.6), ranksep: Math.round(opts.nodeH * 0.9), marginx: 20, marginy: 20, ranker: 'network-simplex' });
-  dg.setDefaultEdgeLabel(() => ({}));
-  groups.forEach((members, i) => dg.setNode('g' + i, { width: members.length * opts.nodeW + (members.length - 1) * gap, height: opts.nodeH }));
-  const gEdges = new Map<string, number>();
+  // families: one per set of parents, with its children
+  const fams = new Map<string, Fam>();
+  const famOfChild = new Map<string, Fam>();
   for (const [child, ps] of childParents) {
-    const from = groupOf.get(ps[0])!, to = groupOf.get(child)!;
-    if (from === to) continue;
-    const k = from + '>' + to;
-    gEdges.set(k, (gEdges.get(k) ?? 0) + 1);
+    const key = ps.length === 2 ? pairKey(ps[0], ps[1]) : 'solo:' + ps[0];
+    let f = fams.get(key);
+    if (!f) { f = { key, parents: ps, children: [], group: groupOf.get(ps[0])! }; fams.set(key, f); }
+    f.children.push(child);
+    famOfChild.set(child, f);
   }
-  for (const [k, w] of gEdges) { const [a, b] = k.split('>'); dg.setEdge('g' + a, 'g' + b, { weight: w, minlen: 1 }); }
-  dagre.layout(dg);
+  for (const f of fams.values()) f.children.sort(byBirth);
+  const unionOff = (f: Fam) => f.parents.reduce((s, p) => s + memberOff(p), 0) / f.parents.length;
 
-  // 4. positions
+  // 3. generation rows (longest path from the oldest generation)
+  const N = groups.length;
+  const kids = Array.from({ length: N }, () => new Set<number>());
+  const pars = Array.from({ length: N }, () => new Set<number>());
+  for (const f of fams.values()) for (const c of f.children) {
+    const cg = groupOf.get(c)!;
+    if (cg !== f.group) { kids[f.group].add(cg); pars[cg].add(f.group); }
+  }
+  const rank = new Array<number>(N).fill(0);
+  const indeg = pars.map((p) => p.size);
+  const queue = indeg.map((d, i) => (d === 0 ? i : -1)).filter((i) => i >= 0);
+  for (let qi = 0; qi < queue.length; qi++) {
+    const x = queue[qi];
+    for (const k of kids[x]) { rank[k] = Math.max(rank[k], rank[x] + 1); if (--indeg[k] === 0) queue.push(k); }
+  }
+  // siblings share a row; blocks without parents (people who married in) sit just above their children
+  for (let pass = 0, changed = true; changed && pass < 60; pass++) {
+    changed = false;
+    for (const f of fams.values()) {
+      const cgs = f.children.map((c) => groupOf.get(c)!).filter((cg) => cg !== f.group);
+      if (!cgs.length) continue;
+      const want = Math.max(rank[f.group] + 1, ...cgs.map((cg) => rank[cg]));
+      for (const cg of cgs) if (rank[cg] < want) { rank[cg] = want; changed = true; }
+    }
+    for (let i = 0; i < N; i++) for (const k of kids[i]) if (rank[k] <= rank[i]) { rank[k] = rank[i] + 1; changed = true; }
+    for (let i = 0; i < N; i++) if (!pars[i].size && kids[i].size) {
+      const r = Math.min(...[...kids[i]].map((k) => rank[k])) - 1;
+      if (r !== rank[i]) { rank[i] = r; changed = true; }
+    }
+  }
+  const minRank = Math.min(0, ...rank);
+  for (let i = 0; i < N; i++) rank[i] -= minRank;
+  const maxRank = Math.max(0, ...rank);
+  const rows: number[][] = Array.from({ length: maxRank + 1 }, () => []);
+
+  const famsOfGroup = Array.from({ length: N }, () => [] as Fam[]);
+  for (const f of fams.values()) famsOfGroup[f.group].push(f);
+
+  // initial order: depth-first from the oldest blocks, children in birth order
+  const placed = new Set<number>();
+  const visit = (gi: number) => {
+    if (placed.has(gi)) return;
+    placed.add(gi);
+    rows[rank[gi]].push(gi);
+    const fs = [...famsOfGroup[gi]].sort((a, b) => unionOff(a) - unionOff(b));
+    for (const f of fs) for (const c of f.children) visit(groupOf.get(c)!);
+  };
+  const roots = [...Array(N).keys()].filter((i) => !pars[i].size).sort((a, b) => rank[a] - rank[b] || byBirth(groups[a][0], groups[b][0]));
+  for (const r of roots) visit(r);
+  for (let i = 0; i < N; i++) visit(i);
+
+  // 4. ordering sweeps (barycentre)
+  const cx = new Array<number>(N).fill(0);
+  const pack = (row: number[]) => { let x = 0; for (const gi of row) { cx[gi] = x + width(gi) / 2; x += width(gi) + sep; } };
+  rows.forEach(pack);
+  const unionX = (f: Fam) => cx[f.group] + unionOff(f);
+  const childX = (c: string) => cx[groupOf.get(c)!] + memberOff(c);
+  const parentFams = (gi: number) => groups[gi].map((m) => famOfChild.get(m)).filter((f): f is Fam => !!f && f.group !== gi);
+  const mean = (xs: number[]) => (xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : null);
+
+  const sortRow = (row: number[], key: (gi: number) => number | null) => {
+    const k = new Map(row.map((gi) => [gi, key(gi) ?? cx[gi]] as const));
+    const idx = new Map(row.map((gi, i) => [gi, i] as const));
+    row.sort((a, b) => k.get(a)! - k.get(b)! || idx.get(a)! - idx.get(b)!);
+    pack(row);
+  };
+  for (let it = 0; it < 6; it++) {
+    for (let r = 1; r <= maxRank; r++) sortRow(rows[r], (gi) => mean(parentFams(gi).map(unionX)));
+    for (let r = maxRank - 1; r >= 0; r--) sortRow(rows[r], (gi) => mean(famsOfGroup[gi].flatMap((f) => f.children.map(childX))));
+  }
+  for (let r = 1; r <= maxRank; r++) sortRow(rows[r], (gi) => mean(parentFams(gi).map(unionX)));
+
+  // transpose: swap neighbouring blocks when that removes crossings (siblings keep their birth order)
+  const crossIn = (r: number) => {
+    if (r < 0 || r >= maxRank) return 0;
+    const es: [string, number, number][] = [];
+    for (const gi of rows[r]) for (const f of famsOfGroup[gi]) for (const c of f.children) {
+      if (rank[groupOf.get(c)!] === r + 1) es.push([f.key, unionX(f), childX(c)]);
+    }
+    let n = 0;
+    for (let i = 0; i < es.length; i++) for (let j = i + 1; j < es.length; j++) {
+      if (es[i][0] !== es[j][0] && (es[i][1] - es[j][1]) * (es[i][2] - es[j][2]) < 0) n++;
+    }
+    return n;
+  };
+  const totalCrossings = () => { let n = 0; for (let r = 0; r < maxRank; r++) n += crossIn(r); return n; };
+  const areSiblings = (a: number, b: number) => { const fb = parentFams(b); return parentFams(a).some((f) => fb.includes(f)); };
+  let best = rows.map((r) => [...r]), bestCrossings = totalCrossings();
+  for (let it = 0; it < 12 && bestCrossings > 0; it++) {
+    for (let r = 0; r <= maxRank; r++) {
+      const row = rows[r];
+      for (let i = 0; i + 1 < row.length; i++) {
+        if (areSiblings(row[i], row[i + 1])) continue;
+        const before = crossIn(r - 1) + crossIn(r);
+        [row[i], row[i + 1]] = [row[i + 1], row[i]]; pack(row);
+        const after = crossIn(r - 1) + crossIn(r);
+        // odd rounds also accept neutral swaps, which lets a block travel past a neighbour to a better spot
+        if (after < before || (after === before && it % 2 === 1)) continue;
+        [row[i], row[i + 1]] = [row[i + 1], row[i]]; pack(row);
+      }
+    }
+    const c = totalCrossings();
+    if (c < bestCrossings) { bestCrossings = c; best = rows.map((r) => [...r]); }
+  }
+  best.forEach((r, i) => { rows[i] = r; pack(r); });
+
+  // couples where both partners have parents: put each partner on the side of their own family
+  for (const row of rows) for (const gi of row) {
+    const m = groups[gi];
+    if (m.length !== 2) continue;
+    const [fa, fb] = m.map((x) => famOfChild.get(x));
+    if (fa && fb && fa.group !== gi && fb.group !== gi && unionX(fa) > unionX(fb)) m.reverse();
+  }
+
+  // 5. x positions: closest to the desired centre while keeping order and even spacing
+  const placeRow = (row: number[], desired: (gi: number) => [number, number] | null) => {
+    if (!row.length) return;
+    const off: number[] = [0];
+    for (let i = 1; i < row.length; i++) off.push(off[i - 1] + (width(row[i - 1]) + width(row[i])) / 2 + sep);
+    const y: number[] = [], w: number[] = [];
+    row.forEach((gi, i) => { const d = desired(gi); y.push((d ? d[0] : cx[gi]) - off[i]); w.push(d ? d[1] : 0.05); });
+    const a = isotonic(y, w);
+    row.forEach((gi, i) => { cx[gi] = a[i] + off[i]; });
+  };
+  // siblings pack side by side, centred under the point between their parents
+  const idealCentre = (gi: number, f: Fam) => {
+    const sibs = [...new Set(f.children.map((c) => groupOf.get(c)!))].filter((x) => x !== f.group && rank[x] === rank[gi]).sort((a, b) => cx[a] - cx[b]);
+    const total = sibs.reduce((s, x) => s + width(x), 0) + sep * (sibs.length - 1);
+    let left = unionX(f) - total / 2;
+    for (const x of sibs) { if (x === gi) return left + width(x) / 2; left += width(x) + sep; }
+    return unionX(f);
+  };
+  const wantFromParents = (gi: number): [number, number] | null => {
+    const ds = groups[gi].flatMap((m) => { const f = famOfChild.get(m); return f && f.group !== gi ? [idealCentre(gi, f)] : []; });
+    const v = mean(ds);
+    return v === null ? null : [v, ds.length];
+  };
+  const wantFromChildren = (gi: number): [number, number] | null => {
+    const ds = famsOfGroup[gi].filter((f) => f.children.some((c) => groupOf.get(c) !== gi)).map((f) => {
+      const xs = f.children.map(childX);
+      return (Math.min(...xs) + Math.max(...xs)) / 2 - unionOff(f);
+    });
+    const v = mean(ds);
+    return v === null ? null : [v, ds.length];
+  };
+  // Each block balances both pulls; sitting over its own children counts most, so couples stay centred
+  // above their family and the siblings' row spreads out underneath as needed.
+  const want = (gi: number): [number, number] | null => {
+    const up = wantFromParents(gi), down = wantFromChildren(gi);
+    if (!up) return down && [down[0], down[1] * 3];
+    if (!down) return up;
+    const wu = up[1], wd = down[1] * 3;
+    return [(up[0] * wu + down[0] * wd) / (wu + wd), wu + wd];
+  };
+  for (let it = 0; it < 60; it++) {
+    for (let r = maxRank; r >= 0; r--) placeRow(rows[r], want);
+    for (let r = 0; r <= maxRank; r++) placeRow(rows[r], want);
+  }
+  // final pass: centre couples exactly over their children wherever their row has room
+  for (let r = maxRank - 1; r >= 0; r--) placeRow(rows[r], wantFromChildren);
+
+  // 6. link lanes: families whose links share a gap get separate tracks when their spans overlap
+  const buses: Bus[] = [];
+  for (const f of fams.values()) {
+    const childRows = f.children.map((c) => rank[groupOf.get(c)!]).filter((r) => r > rank[f.group]);
+    if (!childRows.length) continue;
+    const xs = [unionX(f), ...f.children.map(childX)];
+    buses.push({ f, gapRow: Math.min(...childRows) - 1, lo: Math.min(...xs), hi: Math.max(...xs), lane: 0 });
+  }
+  const lanesPerGap = new Array<number>(maxRank + 1).fill(1);
+  for (let r = 0; r <= maxRank; r++) {
+    const bs = buses.filter((b) => b.gapRow === r).sort((a, b) => a.lo - b.lo || a.hi - b.hi);
+    const ends: number[] = [];
+    for (const b of bs) {
+      let lane = ends.findIndex((e) => e + 14 < b.lo);
+      if (lane < 0) { lane = ends.length; ends.push(b.hi); } else ends[lane] = b.hi;
+      b.lane = lane;
+    }
+    lanesPerGap[r] = Math.max(1, ends.length);
+  }
+
+  // 7. rows' vertical positions (gaps grow with the number of tracks they hold)
+  const rowY: number[] = [0];
+  const gapH = (r: number) => Math.max(Math.round(H * 0.5), 28 + (lanesPerGap[r] - 1) * LANE);
+  for (let r = 1; r <= maxRank; r++) rowY.push(rowY[r - 1] + H + gapH(r - 1));
+  const TOP = 20;
+  const busY = (b: Bus) => TOP + rowY[b.gapRow] + H + 12 + b.lane * LANE;
+
+  // 8. nodes & paths
+  const lefts = [...Array(N).keys()].map((gi) => cx[gi] - width(gi) / 2);
+  const shift = 20 - (lefts.length ? Math.min(...lefts) : 0);
   const pos = new Map<string, LayoutNode>();
-  groups.forEach((members, i) => {
-    const n = dg.node('g' + i);
-    const left = n.x - n.width / 2;
-    members.forEach((id, j) => pos.set(id, { id, kind: 'person', x: left + j * (opts.nodeW + gap), y: n.y - opts.nodeH / 2, w: opts.nodeW, h: opts.nodeH }));
-  });
+  groups.forEach((members, gi) => members.forEach((id) => pos.set(id, {
+    id, kind: 'person', x: cx[gi] + memberOff(id) - W / 2 + shift, y: TOP + rowY[rank[gi]], w: W, h: H,
+  })));
+  const centreX = (id: string) => pos.get(id)!.x + W / 2;
 
   const edges: LayoutEdge[] = [];
   const unionNodes = new Map<string, LayoutNode>();
-  const unionFor = (partners: string[], meta?: { status?: string; former?: boolean; pending?: boolean }) => {
-    const key = partners.length === 2 ? pairKey(partners[0], partners[1]) : 'solo:' + partners[0];
+  const dotAt = new Map<string, Pt>();
+  const ensureUnion = (key: string, partners: string[], meta?: { status?: string; former?: boolean; pending?: boolean }) => {
     const uid = 'u:' + key;
-    if (unionNodes.has(uid)) return uid;
-    const ps = partners.map((p) => pos.get(p)!);
-    const cx = ps.reduce((s, p) => s + p.x + p.w / 2, 0) / ps.length;
-    const bottom = Math.max(...ps.map((p) => p.y + p.h));
-    unionNodes.set(uid, { id: uid, kind: 'union', x: cx - U / 2, y: bottom + Math.round(opts.nodeH * 0.22), w: U, h: U, status: meta?.status });
-    for (const p of partners) edges.push({ id: `e:${p}:${uid}`, source: p, target: uid, kind: 'partner', former: meta?.former, pending: meta?.pending });
+    if (dotAt.has(uid)) return uid;
+    if (partners.length === 1) {
+      const p = pos.get(partners[0])!;
+      const pt: Pt = [centreX(partners[0]), p.y + H];
+      dotAt.set(uid, pt);
+      unionNodes.set(uid, { id: uid, kind: 'union', x: pt[0] - U / 2, y: pt[1] - U / 2, w: U, h: U, status: 'solo' });
+      return uid;
+    }
+    const [a, b] = [...partners].sort((x, y) => centreX(x) - centreX(y));
+    const pa = pos.get(a)!, gi = groupOf.get(a)!;
+    const adjacent = Math.abs(groups[gi].indexOf(a) - groups[gi].indexOf(b)) === 1;
+    const ux = (centreX(a) + centreX(b)) / 2;
+    const common = { kind: 'partner' as const, former: meta?.former, pending: meta?.pending, target: uid };
+    let pt: Pt;
+    if (adjacent) {
+      const cy = pa.y + avatarCy;
+      pt = [ux, cy];
+      edges.push({ ...common, id: `e:${a}:${uid}`, source: a, d: roundedPath([[centreX(a) + R + 2, cy], pt]) });
+      edges.push({ ...common, id: `e:${b}:${uid}`, source: b, d: roundedPath([[centreX(b) - R - 2, cy], pt]) });
+    } else {
+      // partners with someone between them: link below the names
+      const yb = pa.y + H + 6;
+      pt = [ux, yb];
+      edges.push({ ...common, id: `e:${a}:${uid}`, source: a, d: roundedPath([[centreX(a), pa.y + H], [centreX(a), yb], pt]) });
+      edges.push({ ...common, id: `e:${b}:${uid}`, source: b, d: roundedPath([[centreX(b), pa.y + H], [centreX(b), yb], pt]) });
+    }
+    dotAt.set(uid, pt);
+    unionNodes.set(uid, { id: uid, kind: 'union', x: pt[0] - U / 2, y: pt[1] - U / 2, w: U, h: U, status: meta?.status });
     return uid;
   };
-  for (const pr of pairs.values()) unionFor([pr.a, pr.b], pr);
-  for (const [child, ps] of childParents) {
-    const uid = unionFor(ps.length === 2 ? ps : [ps[0]]);
-    const adoptive = g.parentsOf(child).some((p) => ps.includes(p.id) && p.type !== 'biological');
-    edges.push({ id: `e:${uid}:${child}`, source: uid, target: child, kind: 'child', adoptive });
-    // additional recorded parents (e.g. a third, step or adoptive parent) get a direct line
-    for (const extra of g.parentsOf(child).filter((p) => ids.has(p.id) && !ps.includes(p.id))) {
-      edges.push({ id: `e:${extra.id}:${child}`, source: extra.id, target: child, kind: 'child', adoptive: true });
+  for (const [k, pr] of pairs) ensureUnion(k, [pr.a, pr.b], pr);
+  const busOf = new Map(buses.map((b) => [b.f.key, b]));
+  for (const f of fams.values()) {
+    const uid = ensureUnion(f.key, f.parents);
+    const [ux, uy] = dotAt.get(uid)!;
+    const bus = busOf.get(f.key);
+    for (const child of f.children) {
+      const c = pos.get(child)!;
+      const tx = centreX(child), ty = c.y + 3;
+      const by = bus ? busY(bus) : (uy + ty) / 2;
+      const adoptive = g.parentsOf(child).some((p) => f.parents.includes(p.id) && p.type !== 'biological');
+      edges.push({ id: `e:${uid}:${child}`, source: uid, target: child, kind: 'child', adoptive, d: roundedPath([[ux, uy], [ux, by], [tx, by], [tx, ty]]) });
+      // any further recorded parent (e.g. a third, step or adoptive parent) gets its own dashed link
+      for (const extra of g.parentsOf(child).filter((p) => ids.has(p.id) && !f.parents.includes(p.id))) {
+        const e = pos.get(extra.id)!;
+        const ey = ty - 8;
+        edges.push({ id: `e:${extra.id}:${child}`, source: extra.id, target: child, kind: 'child', adoptive: true, d: roundedPath([[centreX(extra.id), e.y + H], [centreX(extra.id), ey], [tx, ey], [tx, ty]]) });
+      }
     }
   }
   return { nodes: [...pos.values(), ...unionNodes.values()], edges };
+}
+
+/** Weighted isotonic regression (pool-adjacent-violators): closest non-decreasing sequence to y. */
+function isotonic(y: number[], w: number[]): number[] {
+  const blocks: { v: number; w: number; n: number }[] = [];
+  for (let i = 0; i < y.length; i++) {
+    let b = { v: y[i], w: w[i], n: 1 };
+    while (blocks.length && blocks[blocks.length - 1].v > b.v) {
+      const p = blocks.pop()!;
+      const tw = p.w + b.w;
+      b = { v: (p.v * p.w + b.v * b.w) / tw, w: tw, n: p.n + b.n };
+    }
+    blocks.push(b);
+  }
+  return blocks.flatMap((b) => Array(b.n).fill(b.v));
+}
+
+/** Orthogonal polyline with rounded corners; skips repeated and collinear points. */
+function roundedPath(input: Pt[], radius = 8): string {
+  const pts: Pt[] = [];
+  for (const p of input) {
+    const last = pts[pts.length - 1];
+    if (last && Math.abs(last[0] - p[0]) < 0.5 && Math.abs(last[1] - p[1]) < 0.5) continue;
+    if (pts.length >= 2) {
+      const a = pts[pts.length - 2], b = last!;
+      const vertical = Math.abs(a[0] - b[0]) < 0.5 && Math.abs(b[0] - p[0]) < 0.5;
+      const horizontal = Math.abs(a[1] - b[1]) < 0.5 && Math.abs(b[1] - p[1]) < 0.5;
+      if (vertical || horizontal) pts.pop();
+    }
+    pts.push(p);
+  }
+  if (pts.length < 2) return '';
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+    const l1 = Math.hypot(x1 - x0, y1 - y0), l2 = Math.hypot(x2 - x1, y2 - y1);
+    const r = Math.min(radius, l1 / 2, l2 / 2);
+    const ax = x1 - ((x1 - x0) / l1) * r, ay = y1 - ((y1 - y0) / l1) * r;
+    const bx = x1 + ((x2 - x1) / l2) * r, by = y1 + ((y2 - y1) / l2) * r;
+    d += ` L${ax},${ay} Q${x1},${y1} ${bx},${by}`;
+  }
+  const e = pts[pts.length - 1];
+  return d + ` L${e[0]},${e[1]}`;
 }

@@ -5,7 +5,7 @@ A shared, interconnected family record. Everyone appears once in one tree; any v
 (“your paternal uncle”, “your husband’s maternal first cousin”…). Mobile-first, installable, and it
 works offline.
 
-- **Frontend:** React 19 + TypeScript, Tailwind CSS 4, React Flow (`@xyflow/react`) + dagre, PWA (Workbox) + IndexedDB
+- **Frontend:** React 19 + TypeScript, Tailwind CSS 4, React Flow (`@xyflow/react`) with a custom generational layout, PWA (Workbox) + IndexedDB
 - **Backend:** Node.js (≥ 20) + Express 5, PostgreSQL (`pg`), zod validation, bcrypt, helmet, rate limiting
 - **Local dev without Postgres:** embedded [PGlite](https://pglite.dev) (the real Postgres engine compiled to WASM)
 
