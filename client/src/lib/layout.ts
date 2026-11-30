@@ -445,6 +445,18 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   // Manual positions stay tidy even after the family changes (new people shift the automatic layout):
   // a moved person stays below their parents and above their children, and never sits on top of anyone.
   const moved = Object.keys(offsets).filter((id) => pos.has(id) && !dragging.has(id));
+  // the tree's own area: nobody is left far outside it (a long drag, or a position saved before the family
+  // changed, is pulled back to the edge), never above the oldest generation or far below the youngest
+  const bx = [...basePos.values()].map((b) => b.x), byv = [...basePos.values()].map((b) => b.y);
+  const minX = Math.min(...bx) - 2 * W, maxX = Math.max(...bx) + 2 * W;
+  const minY = Math.min(...byv), maxY = Math.max(...byv) + H + 40;
+  // up and down only within their own generation's band, so generations always read in order
+  const band = Math.round(H * 0.55);
+  for (const id of moved) {
+    const p = pos.get(id)!, b = basePos.get(id)!;
+    p.x = Math.min(Math.max(p.x, minX), maxX);
+    p.y = Math.min(Math.max(p.y, Math.max(minY, b.y - band)), Math.min(maxY, b.y + band));
+  }
   for (const id of moved) {
     const p = pos.get(id)!;
     const above = g.parentsOf(id).map((x) => pos.get(x.id)).filter((x): x is LayoutNode => !!x);

@@ -77,12 +77,12 @@ describe('manual positions (admin drag)', () => {
   const people = (lay: typeof base) => lay.nodes.filter((n) => n.kind === 'person');
 
   it('a move into empty space lands exactly where it was dropped, and only that person moves', () => {
-    const moved = base.route({ peter: [400, 0] });
-    expect(at(moved, 'peter').x - at(base, 'peter').x).toBe(400);
+    const moved = base.route({ peter: [100, 0] });
+    expect(at(moved, 'peter').x - at(base, 'peter').x).toBe(100);
     expect(at(moved, 'michael').x).toBe(at(base, 'michael').x);
   });
   it('keeps every connection; the link stretches to the new spot', () => {
-    const moved = base.route({ peter: [400, 0] });
+    const moved = base.route({ peter: [100, 0] });
     expect(moved.edges.map((e) => e.id).sort()).toEqual(base.edges.map((e) => e.id).sort());
     const n = at(moved, 'peter');
     const link = moved.edges.find((e) => e.kind === 'child' && e.target === 'peter')!;
@@ -99,6 +99,22 @@ describe('manual positions (admin drag)', () => {
   it('a child cannot be placed above their parents', () => {
     const moved = base.route({ james: [0, -600] });
     expect(at(moved, 'james').y).toBeGreaterThan(at(moved, 'thomas').y + 82);
+  });
+  it('nobody can be left far outside the tree: a founder dragged far away is pulled back to the edge', () => {
+    const moved = base.route({ rose: [-5000, -3000], william: [9000, 0] });
+    const ps = people(base);
+    const top = Math.min(...ps.map((n) => n.y)), left = Math.min(...ps.map((n) => n.x)), right = Math.max(...ps.map((n) => n.x));
+    expect(at(moved, 'rose').y).toBeGreaterThanOrEqual(top);
+    expect(at(moved, 'rose').x).toBeGreaterThanOrEqual(left - 2 * 64);
+    expect(at(moved, 'william').x).toBeLessThanOrEqual(right + 2 * 64);
+    // and the lines stay inside the tree's area too
+    const ys = moved.edges.flatMap((e) => e.d.match(/-?[\d.]+/g)!.map(Number).filter((_, i) => i % 2 === 1));
+    expect(Math.min(...ys)).toBeGreaterThanOrEqual(top - 1);
+  });
+  it('moved people stay within their own generation band', () => {
+    const moved = base.route({ margaret: [0, -2500], arthur: [0, 2500] });
+    expect(Math.abs(at(moved, 'margaret').y - at(base, 'margaret').y)).toBeLessThanOrEqual(82 * 0.55 + 1);
+    expect(Math.abs(at(moved, 'arthur').y - at(base, 'arthur').y)).toBeLessThanOrEqual(82 * 0.55 + 1);
   });
   it('while being dragged, the person follows the pointer exactly', () => {
     const moved = base.route({ james: [0, -600] }, new Set(['james']));
