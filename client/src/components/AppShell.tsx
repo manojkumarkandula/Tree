@@ -184,6 +184,9 @@ export function MenuDrawer({ open, onClose }: { open: boolean; onClose: () => vo
                 <Link to="/login" onClick={() => onClose()} className="btn-primary w-full"><LogIn size={17} /> Sign in to edit</Link>
               )}
             </div>
+            <div className="mt-6 px-3 text-[11px] text-muted" title={`Built ${new Date(__BUILD_TIME__).toLocaleString()}`}>
+              Version {__APP_VERSION__} · {new Date(__BUILD_TIME__).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
+            </div>
           </aside>
         </div>
   );

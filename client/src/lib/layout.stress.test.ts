@@ -130,3 +130,25 @@ describe('after people are moved by hand, links re-plan themselves', () => {
     expect(problems).toEqual([]);
   }, 120_000);
 });
+
+describe('rows close up around dropped people (anchors)', () => {
+  it('random drops keep links clean and nobody overlaps', () => {
+    const problems: string[] = [];
+    for (let seed = 1; seed <= 150; seed++) {
+      const g = randomFamily(seed, 20 + (seed % 5) * 12);
+      const ids = visiblePeople(g, 'family', null, new Set());
+      const auto = layoutTree(g, ids, SIZES[0]);
+      let s = seed * 104729;
+      const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; };
+      const pins: Record<string, [number, number]> = {};
+      for (const id of auto.basePos.keys()) if (rnd() < 0.15) pins[id] = [Math.round((rnd() - 0.5) * 500), Math.round((rnd() - 0.5) * 50)];
+      const lay = layoutTree(g, ids, { ...SIZES[0], pins });
+      const drawn = lay.route(Object.fromEntries(Object.entries(pins).map(([id, o]) => [id, [0, o[1]] as [number, number]])));
+      const r = checkLayout(drawn.nodes, drawn.edges);
+      for (const k of ['overlaps', 'crossings', 'nodeOverlaps'] as const) {
+        if (r[k].length) problems.push(`seed ${seed} ${k}: ${r[k][0]}${r[k].length > 1 ? ` (+${r[k].length - 1})` : ''}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  }, 180_000);
+});

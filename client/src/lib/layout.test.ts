@@ -128,3 +128,30 @@ describe('manual positions (admin drag)', () => {
     expect(at(lay, 'new').x, 'starts under the tree, not off to one side').toBeCloseTo(Math.min(...others.map((n) => n.x)), 0);
   });
 });
+
+describe('row closes up around a dropped person (anchors)', () => {
+  const ids = visiblePeople(g, 'family', null, new Set());
+  const auto = layoutTree(g, ids, { nodeW: 64, nodeH: 82 });
+  const x = (lay: typeof auto, id: string) => lay.nodes.find((n) => n.id === id)!.x;
+  it('a person dropped past a neighbour takes the new place in the row, and the row re-packs evenly', () => {
+    // move Michael to the far left of his row, past his siblings
+    const dx = x(auto, 'olivia') - x(auto, 'michael') - 40;
+    const lay = layoutTree(g, ids, { nodeW: 64, nodeH: 82, pins: { michael: [dx, 0] } });
+    const row = lay.nodes.filter((n) => n.kind === 'person' && Math.abs(n.y - lay.nodes.find((m) => m.id === 'michael')!.y) < 1).sort((a, b) => a.x - b.x);
+    const order = row.map((n) => n.id);
+    expect(order.indexOf('michael'), 'now sits before Olivia').toBeLessThan(order.indexOf('olivia'));
+    for (let i = 1; i < row.length; i++) expect(row[i].x - row[i - 1].x, 'no overlaps, even spacing').toBeGreaterThanOrEqual(64);
+    const r = checkLayout(lay.nodes, lay.edges);
+    expect(r.overlaps).toEqual([]);
+    expect(r.nodeOverlaps).toEqual([]);
+  });
+  it('keeps everyone else close to their own family (links shrink back)', () => {
+    const lay = layoutTree(g, ids, { nodeW: 64, nodeH: 82, pins: { peter: [64, 0] } });
+    // people far from the move keep their place
+    expect(Math.abs(x(lay, 'daniel') - x(auto, 'daniel'))).toBeLessThan(2);
+  });
+  it('without anchors, nothing changes', () => {
+    const lay = layoutTree(g, ids, { nodeW: 64, nodeH: 82, pins: {} });
+    expect(lay.nodes.map((n) => [n.id, n.x])).toEqual(auto.nodes.map((n) => [n.id, n.x]));
+  });
+});

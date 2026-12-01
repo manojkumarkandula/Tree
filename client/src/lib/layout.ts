@@ -63,7 +63,19 @@ interface Bus { f: Fam; gapRow: number; lo: number; hi: number; lane: number }
 /** Manual adjustments an administrator made by dragging: person id → [dx, dy] from the automatic position. */
 export type Offsets = Record<string, [number, number]>;
 
-export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: number; nodeH: number; compact?: boolean; offsets?: Offsets }) {
+type LayoutOpts = { nodeW: number; nodeH: number; compact?: boolean; offsets?: Offsets; pins?: Offsets };
+
+export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts): ReturnType<typeof layoutCore> {
+  // Anchors (where an administrator dropped people) are measured from the automatic layout, so lay out once
+  // without them, then again with the anchors placed and their rows re-arranged around them.
+  const pinned = opts.pins && Object.keys(opts.pins).some((id) => ids.has(id)) ? opts.pins : null;
+  if (!pinned) return layoutCore(g, ids, opts, null);
+  const auto = layoutCore(g, ids, { ...opts, pins: undefined, offsets: undefined }, null);
+  return layoutCore(g, ids, opts, { pins: pinned, auto });
+}
+
+function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
+  anchors: { pins: Offsets; auto: { centreOf: Map<string, number>; shift: number; basePos: Map<string, { x: number; y: number }> } } | null) {
   const W = opts.nodeW, H = opts.nodeH;
   const U = 10;                                 // union dot size
   const gap = Math.round(W * 0.5);              // between partners
@@ -328,6 +340,37 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   best.rows.forEach((r, i) => { rows[i] = r; pack(r); });
   best.groups.forEach((m, i) => { groups[i].splice(0, m.length, ...m); });
 
+  // 4b. Anchors: where an administrator dropped someone, the row is re-arranged around them. The rest of the
+  // row closes up and everyone else stays centred on their own family, so links shrink back to their shortest.
+  const pinX = new Map<number, number>(); // block -> wanted centre, in the automatic layout's coordinates
+  if (anchors) {
+    const { pins, auto } = anchors;
+    const cs = [...auto.centreOf.values()];
+    const lo = Math.min(...cs) - 2 * W, hi = Math.max(...cs) + 2 * W;
+    for (let gi = 0; gi < N; gi++) {
+      let pick: [number, string] | null = null;
+      for (const id of groups[gi]) { const o = pins[id]; if (o && (!pick || Math.abs(o[0]) > Math.abs(pick[0]))) pick = [o[0], id]; }
+      const c = pick && auto.centreOf.get(pick[1]);
+      if (!pick || !pick[0] || c === undefined || c === null) continue;
+      pinX.set(gi, Math.min(Math.max(c + pick[0], lo), hi) - memberOff(pick[1]));
+    }
+    if (pinX.size) for (const row of rows) {
+      const key = (gi: number) => pinX.get(gi) ?? (auto.centreOf.get(groups[gi][0]) ?? cx[gi]) - memberOff(groups[gi][0]);
+      row.sort((a, b) => key(a) - key(b));
+      pack(row);
+    }
+  }
+  // everyone not moved is gently held near their usual spot, so only the dropped person's surroundings change
+  const usual = (gi: number) => (anchors ? anchors.auto.centreOf.get(groups[gi][0]) : undefined);
+  const anchored = (f: (gi: number) => [number, number] | null) => (gi: number): [number, number] | null => {
+    if (pinX.has(gi)) return [pinX.get(gi)!, 1000];
+    const own = f(gi), u = usual(gi);
+    if (!pinX.size || u === undefined) return own;
+    const c = u - memberOff(groups[gi][0]);
+    if (!own) return [c, 0.3];
+    return [(own[0] * own[1] + c * 0.3) / (own[1] + 0.3), own[1] + 0.3];
+  };
+
   // 5. x positions: closest to the desired centre while keeping order and even spacing
   const placeRow = (row: number[], desired: (gi: number) => [number, number] | null) => {
     if (!row.length) return;
@@ -368,18 +411,19 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
     const wu = up[1], wd = down[1] * 3;
     return [(up[0] * wu + down[0] * wd) / (wu + wd), wu + wd];
   };
+  const wantA = anchored(want), wantChildrenA = anchored(wantFromChildren);
   for (let it = 0; it < 60; it++) {
-    for (let r = maxRank; r >= 0; r--) placeRow(rows[r], want);
-    for (let r = 0; r <= maxRank; r++) placeRow(rows[r], want);
+    for (let r = maxRank; r >= 0; r--) placeRow(rows[r], wantA);
+    for (let r = 0; r <= maxRank; r++) placeRow(rows[r], wantA);
   }
   // final pass: centre couples exactly over their children wherever their row has room
-  for (let r = maxRank - 1; r >= 0; r--) placeRow(rows[r], wantFromChildren);
+  for (let r = maxRank - 1; r >= 0; r--) placeRow(rows[r], wantChildrenA);
   // the row of not-yet-connected people starts under the tree's left edge, in name order
   if (lonely.length && lonely.length < N) {
     const rest = [...Array(N).keys()].filter((i) => !lonely.includes(i));
     let x = Math.min(...rest.map((i) => cx[i] - width(i) / 2));
     const label = (i: number) => { const p = g.get(groups[i][0]); return `${p?.first_name ?? ''} ${p?.last_name ?? ''}`.toLowerCase(); };
-    for (const i of [...lonely].sort((a, b) => label(a).localeCompare(label(b)))) { cx[i] = x + width(i) / 2; x += width(i) + sep; }
+    for (const i of [...lonely].filter((i) => !pinX.has(i)).sort((a, b) => label(a).localeCompare(label(b)))) { cx[i] = x + width(i) / 2; x += width(i) + sep; }
   }
 
   // 6. link lanes: families whose links share a gap get separate tracks when their spans overlap
@@ -442,7 +486,10 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
 
   // 8. nodes & paths
   const lefts = [...Array(N).keys()].map((gi) => cx[gi] - width(gi) / 2);
-  const shift = 20 - (lefts.length ? Math.min(...lefts) : 0);
+  // with anchors, keep the automatic layout's frame so anchor positions mean the same thing
+  const shift = anchors ? anchors.auto.shift : 20 - (lefts.length ? Math.min(...lefts) : 0);
+  const centreOf = new Map<string, number>();
+  groups.forEach((members, gi) => members.forEach((id) => centreOf.set(id, cx[gi] + memberOff(id))));
   const basePos = new Map<string, { x: number; y: number }>();
   const wayX = new Map<string, number>();
   groups.forEach((members, gi) => members.forEach((id) => {
@@ -488,12 +535,15 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   const settledBlocks: string[][] = blocks.filter((m) => !delta.has(m) || isDragging(m));
   const blockSpan = (m: string[]) => { const xs = m.map((id) => pos.get(id)!.x); return { l: Math.min(...xs), r: Math.max(...xs), y: pos.get(m[0])!.y }; };
   // couple points (where a couple's line to their children starts) and child points, to keep them out of line
-  const dotsOf = (m: string[], dx = 0) => m.slice(1).map((id, i) => (pos.get(m[i])!.x + pos.get(id)!.x) / 2 + W / 2 + dx);
-  const childrenBelow = (m: string[]) => new Set(m.flatMap((id) => g.childrenOf(id).map((c) => c.id)));
+  // each couple point with that couple's own children (a remarried person has one point per marriage)
+  const dotsOf = (m: string[], dx = 0) => m.slice(1).map((id, i) => {
+    const a = m[i], kidsA = new Set(g.childrenOf(a).map((c) => c.id));
+    return { x: (pos.get(a)!.x + pos.get(id)!.x) / 2 + W / 2 + dx, kids: new Set(g.childrenOf(id).map((c) => c.id).filter((c) => kidsA.has(c))) };
+  });
   // reserved channels of links that skip a generation are occupied too
   const channels = [...wayX.entries()].map(([id, x]) => ({ x, y: TOP + rowY[rank[groupOf.get(id)!]] }));
   const blockFree = (m: string[], dx: number) => {
-    const a = blockSpan(m), mine = childrenBelow(m);
+    const a = blockSpan(m);
     if (channels.some((c) => Math.abs(c.y - a.y) < H && c.x > a.l + dx - sep && c.x < a.r + dx + W + sep)) return false;
     return settledBlocks.every((o) => {
       const b = blockSpan(o);
@@ -505,13 +555,10 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
       // one row apart: this couple's line must not drop straight onto someone else's child, and this block's
       // people must not sit straight under another couple's point, or two lines would run on top of each other
       if (b.y > a.y && b.y - a.y < 2 * (H + 4)) {
-        const xs = o.filter((id) => !mine.has(id)).map((id) => pos.get(id)!.x + W / 2);
-        if (dotsOf(m, dx).some((d) => xs.some((x) => Math.abs(x - d) < CLEAR))) return false;
+        if (dotsOf(m, dx).some((d) => o.some((id) => !d.kids.has(id) && Math.abs(pos.get(id)!.x + W / 2 - d.x) < CLEAR))) return false;
       }
       if (b.y < a.y && a.y - b.y < 2 * (H + 4)) {
-        const theirKids = childrenBelow(o);
-        const ds = dotsOf(o);
-        if (m.filter((id) => !theirKids.has(id)).some((id) => ds.some((d) => Math.abs(pos.get(id)!.x + W / 2 + dx - d) < CLEAR))) return false;
+        if (dotsOf(o).some((d) => m.some((id) => !d.kids.has(id) && Math.abs(pos.get(id)!.x + W / 2 + dx - d.x) < CLEAR))) return false;
       }
       return true;
     });
@@ -655,7 +702,9 @@ export function layoutTree(g: FamilyGraph, ids: Set<string>, opts: { nodeW: numb
   });
   return { nodes: [...pos.values(), ...unionNodes.values()], edges };
   };
-  return { ...route(opts.offsets), route, basePos };
+  return { ...route(opts.offsets), route, basePos, centreOf, shift,
+    /** positions without any anchors: manual moves are saved relative to these */
+    autoPos: anchors ? anchors.auto.basePos : basePos };
 }
 
 /** Weighted isotonic regression (pool-adjacent-violators): closest non-decreasing sequence to y. */

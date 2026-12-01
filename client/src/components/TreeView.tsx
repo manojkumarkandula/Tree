@@ -120,16 +120,21 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
   const layoutMode: ViewMode = mode === 'compact' ? 'family' : mode;
   const focusKey = layoutMode === 'descendants' || layoutMode === 'ancestors' ? focus : null;
 
-  // arranging is the slow part and runs only when the family or view changes; drawing follows drags live
+  // manual positions belong to the main family tree (other views are arranged differently)
+  const saved = treeData?.settings.positions;
+  const useManual = layoutMode === 'family' && !mini;
+  // Arranging is the slow part and runs only when the family, the view or the saved positions change. Saved
+  // moves are anchors: each row is re-arranged around them, so the rest of the row closes up and links stay
+  // as short as they can be. Drawing (cheap) follows a drag live.
   const base = useMemo(() => {
     if (mode === 'compact') return null;
     const ids = visiblePeople(graph, layoutMode, focusKey, collapsed);
     const size = mini ? { nodeW: 40, nodeH: 40 } : isMobile ? { nodeW: 56, nodeH: 74 } : { nodeW: 64, nodeH: 82 };
-    return layoutTree(graph, ids, { ...size, compact: mini || isMobile });
-  }, [graph, mode, layoutMode, focusKey, collapsed, isMobile, mini]);
-  // manual positions belong to the main family tree (other views are arranged differently)
-  const saved = treeData?.settings.positions;
-  const offsets: Offsets = useMemo(() => (layoutMode === 'family' && !mini ? live ?? saved ?? {} : {}), [layoutMode, mini, live, saved]);
+    return layoutTree(graph, ids, { ...size, compact: mini || isMobile, pins: useManual ? saved : undefined });
+  }, [graph, mode, layoutMode, focusKey, collapsed, isMobile, mini, useManual, saved]);
+  // sideways moves are already built into the arrangement; only the small up/down nudges remain to draw
+  const verticalOnly = useMemo(() => Object.fromEntries(Object.entries(saved ?? {}).map(([id, o]) => [id, [0, o[1]] as [number, number]])), [saved]);
+  const offsets: Offsets = useMemo(() => (useManual ? live ?? verticalOnly : {}), [useManual, live, verticalOnly]);
   const movable = isAdmin && arrange && layoutMode === 'family' && !mini;
   useEffect(() => { if (!movable) setPicked(new Set()); }, [movable]);
 
@@ -185,16 +190,17 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
     return { nodes, edges };
   }, [base, offsets, dragging, graph, engine, perspective, selectedId, highlight, gens, mini, toggle, movable, picked, collapsed, layoutMode]);
 
-  // dragging: work out the offset from the automatic position, redraw live, save when dropped
-  const offsetFor = (id: string, x: number, y: number): [number, number] | null => {
-    const b = base?.basePos.get(id);
+  // while dragging: offsets from the current arrangement (drawn live); when dropped: saved relative to the
+  // automatic layout, and the tree re-arranges itself around the new spot
+  const offsetFrom = (from: Map<string, { x: number; y: number }> | undefined, id: string, x: number, y: number): [number, number] | null => {
+    const b = from?.get(id);
     return b ? [Math.round(x - b.x), Math.round(y - b.y)] : null;
   };
   // one or many people dragged: redraw live while moving, save when dropped
   const dragMany = (moved: Node[]) => {
-    const next: Offsets = { ...(live ?? saved ?? {}) };
+    const next: Offsets = { ...(live ?? verticalOnly) };
     const ids = new Set<string>();
-    for (const n of moved) { if (n.type !== 'person') continue; const o = offsetFor(n.id, n.position.x, n.position.y); if (o) { next[n.id] = o; ids.add(n.id); } }
+    for (const n of moved) { if (n.type !== 'person') continue; const o = offsetFrom(base?.basePos, n.id, n.position.x, n.position.y); if (o) { next[n.id] = o; ids.add(n.id); } }
     setDragging(ids);
     setLive(next);
   };
@@ -203,7 +209,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
     const next: Offsets = { ...(saved ?? {}) };
     for (const n of moved) {
       if (n.type !== 'person') continue;
-      const o = offsetFor(n.id, n.position.x, n.position.y);
+      const o = offsetFrom(base?.autoPos, n.id, n.position.x, n.position.y);
       if (!o) continue;
       if (Math.abs(o[0]) < 2 && Math.abs(o[1]) < 2) delete next[n.id]; else next[n.id] = o;
     }
@@ -221,7 +227,7 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
     });
   };
   const savePositions = async (next: Offsets) => {
-    setLive(next);
+    // the dragged positions stay on screen until the re-arranged tree arrives
     try {
       await api('/settings', { method: 'PUT', body: { positions: next } });
       await refresh();

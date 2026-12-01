@@ -2,11 +2,30 @@ import { useEffect } from 'react';
 import { RefreshCw, WifiOff, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
-/** Registers the service worker; shows a small notice when the app is offline-ready or an update is available. */
+/**
+ * Registers the service worker and keeps the app up to date: it checks for a new version on start, whenever
+ * the app comes back into view, and every 10 minutes, and installs it straight away unless someone is in the
+ * middle of editing (then a small notice offers to reload). Unsynced changes are kept on the device either way.
+ */
 export function UpdatePrompt() {
   const { needRefresh: [needRefresh, setNeedRefresh], offlineReady: [offlineReady, setOfflineReady], updateServiceWorker } = useRegisterSW({
-    onRegisteredSW(_url, reg) { if (reg) setInterval(() => reg.update().catch(() => {}), 60 * 60 * 1000); },
+    onRegisteredSW(_url, reg) {
+      if (!reg) return;
+      const check = () => reg.update().catch(() => {});
+      check();
+      setInterval(check, 10 * 60 * 1000);
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    },
   });
+  // Apply updates automatically, except while a form is being edited
+  useEffect(() => {
+    if (!needRefresh) return;
+    const apply = () => { if (!/^\/(edit|settings|setup)/.test(window.location.pathname)) updateServiceWorker(true); };
+    apply();
+    window.addEventListener('popstate', apply);
+    const t = setInterval(apply, 5000);
+    return () => { window.removeEventListener('popstate', apply); clearInterval(t); };
+  }, [needRefresh, updateServiceWorker]);
   // The "ready offline" notice is informational only, so it fades away on its own.
   useEffect(() => {
     if (!offlineReady || needRefresh) return;
