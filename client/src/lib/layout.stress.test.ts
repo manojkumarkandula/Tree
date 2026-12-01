@@ -101,6 +101,25 @@ describe('layout stays clean on random real-world families', () => {
     expect(tall).toEqual([]);
   }, 120_000);
 
+  it('leaves no empty strip running down the whole tree', () => {
+    const wide: string[] = [];
+    for (let seed = 1; seed <= 150; seed++) {
+      const g = randomFamily(seed, 20 + (seed % 5) * 12);
+      const lay = layoutTree(g, visiblePeople(g, 'family', null, new Set()), SIZES[0]);
+      // everything that occupies a column: people, and vertical stretches of links
+      const spans: [number, number][] = lay.nodes.filter((n) => n.kind === 'person').map((n) => [n.x, n.x + n.w]);
+      for (const e of lay.edges) {
+        const n = e.d.match(/-?[\d.]+/g)!.map(Number);
+        for (let i = 0; i + 1 < n.length; i += 2) spans.push([n[i] - 1, n[i] + 1]);
+      }
+      spans.sort((a, b) => a[0] - b[0]);
+      let reach = spans[0][1], worst = 0;
+      for (const [l, r] of spans) { if (l > reach) worst = Math.max(worst, l - reach); reach = Math.max(reach, r); }
+      if (worst > 3 * 64) wide.push(`seed ${seed}: empty strip ${Math.round(worst)}px`);
+    }
+    expect(wide).toEqual([]);
+  }, 120_000);
+
   it('lays out a 300-person family quickly', () => {
     const g = randomFamily(7, 300);
     const t = performance.now();

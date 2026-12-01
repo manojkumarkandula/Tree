@@ -204,14 +204,39 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
     setDragging(ids);
     setLive(next);
   };
+  // A drop says "put them here, between these two people". It is saved as a place in the automatic layout
+  // between the same two neighbours; the tree then re-arranges with that order, evenly packed.
   const dropMany = (moved: Node[]) => {
     setDragging(new Set());
+    if (!base) return;
     const next: Offsets = { ...(saved ?? {}) };
+    const movedIds = new Set(moved.filter((n) => n.type === 'person').flatMap((n) => base.blockOf.get(n.id) ?? [n.id]));
     for (const n of moved) {
       if (n.type !== 'person') continue;
-      const o = offsetFrom(base?.autoPos, n.id, n.position.x, n.position.y);
-      if (!o) continue;
-      if (Math.abs(o[0]) < 2 && Math.abs(o[1]) < 2) delete next[n.id]; else next[n.id] = o;
+      const shown = base.basePos.get(n.id), auto = base.autoPos.get(n.id);
+      if (!shown || !auto) continue;
+      const w = n.width ?? 64;
+      const dropC = n.position.x + w / 2;
+      // neighbours in the same row as shown now (whole couples), left and right of the drop point
+      const row = [...base.basePos.entries()].filter(([id, p]) => !movedIds.has(id) && Math.abs(p.y - shown.y) < 10);
+      const blocks = new Map<string, { ids: string[]; l: number; r: number }>();
+      for (const [id, p] of row) {
+        const key = (base.blockOf.get(id) ?? [id]).join('|');
+        const b = blocks.get(key) ?? { ids: base.blockOf.get(id) ?? [id], l: Infinity, r: -Infinity };
+        b.l = Math.min(b.l, p.x + w / 2); b.r = Math.max(b.r, p.x + w / 2);
+        blocks.set(key, b);
+      }
+      const bs = [...blocks.values()];
+      const left = bs.filter((b) => (b.l + b.r) / 2 < dropC).sort((a, b) => b.r - a.r)[0];
+      const right = bs.filter((b) => (b.l + b.r) / 2 >= dropC).sort((a, b) => a.l - b.l)[0];
+      const autoC = (b: { ids: string[] }, side: 'l' | 'r') => {
+        const xs = b.ids.map((id) => (base.autoPos.get(id)?.x ?? 0) + w / 2);
+        return side === 'l' ? Math.min(...xs) : Math.max(...xs);
+      };
+      const target = left && right ? (autoC(left, 'r') + autoC(right, 'l')) / 2
+        : left ? autoC(left, 'r') + w : right ? autoC(right, 'l') - w : auto.x + w / 2;
+      const dx = Math.round(target - (auto.x + w / 2)), dy = Math.round(n.position.y - shown.y);
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) delete next[n.id]; else next[n.id] = [dx, dy];
     }
     savePositions(next);
   };
@@ -247,10 +272,14 @@ function Inner({ selectedId, onSelect, highlight, className = '', initialMode = 
       rf.setCenter(anchor.position.x + (anchor.width ?? 0) / 2, anchor.position.y + (anchor.height ?? 0) / 2 + 80, { zoom: 1.1, duration: 300 });
     } else rf.fitView({ padding: immersive ? { top: '88px', bottom: '96px', left: '24px', right: '24px' } : 0.15, duration: 300, maxZoom: 1 });
   };
+  // Fit only when the family or the view changes, never after someone is moved (that would make the view jump).
+  const fitted = useRef('');
   useEffect(() => {
+    if (!initialized || fitted.current === structureKey) return;
+    fitted.current = structureKey;
     // React Flow may not be ready on the first frames; position again shortly after to be safe.
-    const ts = [60, 320].map((ms) => setTimeout(() => position.current(), ms));
-    return () => ts.forEach(clearTimeout);
+    // (not cancelled on re-render: the guard above already prevents fitting twice for the same structure)
+    for (const ms of [60, 320]) setTimeout(() => position.current(), ms);
   }, [structureKey, initialized]);
   useEffect(() => {
     if (!selectedId || mode === 'compact') return;

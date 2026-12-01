@@ -340,8 +340,9 @@ function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
   best.rows.forEach((r, i) => { rows[i] = r; pack(r); });
   best.groups.forEach((m, i) => { groups[i].splice(0, m.length, ...m); });
 
-  // 4b. Anchors: where an administrator dropped someone, the row is re-arranged around them. The rest of the
-  // row closes up and everyone else stays centred on their own family, so links shrink back to their shortest.
+  // 4b. Where an administrator dropped someone, that sets their place in the row's order (between which
+  // neighbours). The normal arrangement then runs with that order, so the row packs evenly with no gaps,
+  // everyone stays close to their own family, and links take their shortest route.
   const pinX = new Map<number, number>(); // block -> wanted centre, in the automatic layout's coordinates
   if (anchors) {
     const { pins, auto } = anchors;
@@ -360,16 +361,6 @@ function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
       pack(row);
     }
   }
-  // everyone not moved is gently held near their usual spot, so only the dropped person's surroundings change
-  const usual = (gi: number) => (anchors ? anchors.auto.centreOf.get(groups[gi][0]) : undefined);
-  const anchored = (f: (gi: number) => [number, number] | null) => (gi: number): [number, number] | null => {
-    if (pinX.has(gi)) return [pinX.get(gi)!, 1000];
-    const own = f(gi), u = usual(gi);
-    if (!pinX.size || u === undefined) return own;
-    const c = u - memberOff(groups[gi][0]);
-    if (!own) return [c, 0.3];
-    return [(own[0] * own[1] + c * 0.3) / (own[1] + 0.3), own[1] + 0.3];
-  };
 
   // 5. x positions: closest to the desired centre while keeping order and even spacing
   const placeRow = (row: number[], desired: (gi: number) => [number, number] | null) => {
@@ -411,7 +402,7 @@ function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
     const wu = up[1], wd = down[1] * 3;
     return [(up[0] * wu + down[0] * wd) / (wu + wd), wu + wd];
   };
-  const wantA = anchored(want), wantChildrenA = anchored(wantFromChildren);
+  const wantA = want, wantChildrenA = wantFromChildren;
   for (let it = 0; it < 60; it++) {
     for (let r = maxRank; r >= 0; r--) placeRow(rows[r], wantA);
     for (let r = 0; r <= maxRank; r++) placeRow(rows[r], wantA);
@@ -423,7 +414,38 @@ function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
     const rest = [...Array(N).keys()].filter((i) => !lonely.includes(i));
     let x = Math.min(...rest.map((i) => cx[i] - width(i) / 2));
     const label = (i: number) => { const p = g.get(groups[i][0]); return `${p?.first_name ?? ''} ${p?.last_name ?? ''}`.toLowerCase(); };
-    for (const i of [...lonely].filter((i) => !pinX.has(i)).sort((a, b) => label(a).localeCompare(label(b)))) { cx[i] = x + width(i) / 2; x += width(i) + sep; }
+    for (const i of [...lonely].sort((a, b) => label(a).localeCompare(label(b)))) { cx[i] = x + width(i) / 2; x += width(i) + sep; }
+  }
+
+  // 5b. Close empty corridors: wherever an empty vertical strip runs through every row, everything to its
+  // right slides left until it is just one normal gap wide. Order and alignment within each side stay as they
+  // are, so families keep their shape and only the links across the strip get shorter.
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    const items = () => [...Array(N).keys()].map((gi) => ({ gi, l: cx[gi] - width(gi) / 2, r: cx[gi] + width(gi) / 2, row: rank[gi] }));
+    let its = items();
+    const cuts = [...new Set(its.map((i) => i.r))].sort((a, b) => a - b);
+    for (const edge of cuts) {
+      const c = edge + 0.5;
+      if (its.some((i) => i.l < c && i.r > c)) continue;
+      const left = its.filter((i) => i.r <= c), right = its.filter((i) => i.l >= c);
+      if (!left.length || !right.length) continue;
+      let avail = Infinity, sharedRow = false;
+      for (let r = 0; r <= maxRank; r++) {
+        const lr = left.filter((i) => i.row === r), rr = right.filter((i) => i.row === r);
+        if (!lr.length || !rr.length) continue;
+        sharedRow = true;
+        avail = Math.min(avail, Math.min(...rr.map((i) => i.l)) - Math.max(...lr.map((i) => i.r)) - sep);
+      }
+      // two parts that share no row at all are kept a little further apart, so they read as separate
+      if (!sharedRow) avail = Math.min(...right.map((i) => i.l)) - Math.max(...left.map((i) => i.r)) - 2 * sep;
+      if (avail > 1) {
+        for (const i of right) cx[i.gi] -= avail;
+        changed = true;
+        its = items();
+      }
+    }
+    if (!changed) break;
   }
 
   // 6. link lanes: families whose links share a gap get separate tracks when their spans overlap
@@ -486,8 +508,7 @@ function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
 
   // 8. nodes & paths
   const lefts = [...Array(N).keys()].map((gi) => cx[gi] - width(gi) / 2);
-  // with anchors, keep the automatic layout's frame so anchor positions mean the same thing
-  const shift = anchors ? anchors.auto.shift : 20 - (lefts.length ? Math.min(...lefts) : 0);
+  const shift = 20 - (lefts.length ? Math.min(...lefts) : 0);
   const centreOf = new Map<string, number>();
   groups.forEach((members, gi) => members.forEach((id) => centreOf.set(id, cx[gi] + memberOff(id))));
   const basePos = new Map<string, { x: number; y: number }>();
@@ -542,14 +563,14 @@ function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
   });
   // reserved channels of links that skip a generation are occupied too
   const channels = [...wayX.entries()].map(([id, x]) => ({ x, y: TOP + rowY[rank[groupOf.get(id)!]] }));
-  const blockFree = (m: string[], dx: number) => {
+  const blockFree = (m: string[], dx: number, spacing = sep) => {
     const a = blockSpan(m);
     if (channels.some((c) => Math.abs(c.y - a.y) < H && c.x > a.l + dx - sep && c.x < a.r + dx + W + sep)) return false;
     return settledBlocks.every((o) => {
       const b = blockSpan(o);
       if (Math.abs(a.y - b.y) < H + 4) {
         // the whole block, couple line included, must clear the other block (and its couple line)
-        if (!(a.r + dx + W + sep <= b.l || b.r + W + sep <= a.l + dx)) return false;
+        if (!(a.r + dx + W + spacing <= b.l || b.r + W + spacing <= a.l + dx)) return false;
         return true;
       }
       // one row apart: this couple's line must not drop straight onto someone else's child, and this block's
@@ -563,8 +584,44 @@ function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
       return true;
     });
   };
+  const blockByMember = new Map(blocks.flatMap((b) => b.map((id) => [id, b] as const)));
+  // where a child's line comes from: their parents' couple point (or the single parent's centre)
+  const familyPointOf = (child: string) => {
+    for (const p of g.parentsOf(child)) {
+      const b = blockByMember.get(p.id);
+      if (!b) continue;
+      const d = dotsOf(b).find((x) => x.kids.has(child));
+      return d ? d.x : pos.get(p.id)!.x + W / 2;
+    }
+    return undefined;
+  };
+  const mutualInLine = (m: string[]) => blocks.some((o) => {
+    if (o === m) return false;
+    const below = (a: string[], b: string[]) => { const ya = pos.get(a[0])!.y, yb = pos.get(b[0])!.y; return yb > ya && yb - ya < 2 * (H + 4); };
+    // pairs (couple point of the upper block, a person of the lower block who is not that couple's child)
+    const pairs = (up: string[], low: string[]) => below(up, low) ? dotsOf(up).flatMap((d) => low.filter((id) => !d.kids.has(id) && Math.abs(pos.get(id)!.x + W / 2 - d.x) < CLEAR).map((id) => ({ d, id }))) : [];
+    for (const { d, id } of [...pairs(o, m), ...pairs(m, o)]) {
+      // the reverse: the lower person's family point straight above one of the upper couple's children
+      const fp = familyPointOf(id);
+      if (fp !== undefined && [...d.kids].some((k) => pos.has(k) && Math.abs(pos.get(k)!.x + W / 2 - fp) < CLEAR)) return true;
+    }
+    return false;
+  });
   for (const m of movedBlocks) {
     if (isDragging(m)) continue;
+    // a block that was only nudged up or down already has its place in the arrangement; only blocks moved
+    // sideways by hand (not yet arranged) need sliding to a free spot
+    if (delta.get(m)![0] === 0) {
+      // At most a small sideways step, and only when two families' lines would block each other both ways
+      // (one couple's point straight above the other's child, and the other way round). A one-way case is
+      // handled by stacking their tracks.
+      if (mutualInLine(m)) {
+        const d = [6, -6, 12, -12, 18, -18].find((x) => blockFree(m, x, 6));
+        if (d !== undefined) shift(m, d, 0);
+      }
+      settledBlocks.push(m);
+      continue;
+    }
     if (!blockFree(m, 0)) {
       for (let k = 1; k < 600; k++) {
         const dx = [k * 6, -k * 6].find((d) => blockFree(m, d));
@@ -702,7 +759,9 @@ function layoutCore(g: FamilyGraph, ids: Set<string>, opts: LayoutOpts,
   });
   return { nodes: [...pos.values(), ...unionNodes.values()], edges };
   };
-  return { ...route(opts.offsets), route, basePos, centreOf, shift,
+  const blockOf = new Map<string, string[]>();
+  for (const m of groups) if (!isWaypoint.has(m[0])) for (const id of m) blockOf.set(id, m);
+  return { ...route(opts.offsets), route, basePos, centreOf, shift, blockOf,
     /** positions without any anchors: manual moves are saved relative to these */
     autoPos: anchors ? anchors.auto.basePos : basePos };
 }
